@@ -2,111 +2,178 @@
 
 [![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange)](./docs/adr-0001-engine-path.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[MediaPipe](https://ai.google.dev/edge/mediapipe) for [Tauri v2](https://v2.tauri.app) — hand landmarks & gesture recognition, with the WASM wiring, model distribution and task lifecycle done for you.
 
-> **Status:** research phase done (engine path decided in [ADR-0001](./docs/adr-0001-engine-path.md)). The plugin API below is the planned contract and is **not yet implemented**. Nothing to `npm install` yet — watch the repo if you're interested.
+**MediaPipe hand landmarks & gesture recognition for [Tauri v2](https://v2.tauri.app) — with the WASM wiring, model distribution and task lifecycle done for you.**
 
-[中文说明](#中文说明) | [English](#english)
+[English](./README.md) | [简体中文](./README.zh-CN.md)
 
----
+> **Status:** research phase done — engine path decided in [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView, ~9 ms/frame on Apple Silicon). The API below is the **planned contract** and is not implemented yet. Nothing to `npm install` yet; star / watch the repo if you are interested.
 
-## English
+## Why
 
-### Why
+Running [MediaPipe](https://ai.google.dev/edge/mediapipe) inside a Tauri app today means solving the same problems every time:
 
-Running MediaPipe inside a Tauri app today means solving the same problems every time:
-
-1. The WASM runtime, `.task` model files, asset paths and bundling rules in the WebView are all manual work.
+1. The WASM runtime, `.task` model files, asset paths and bundling rules inside the WebView are all manual work.
 2. Model files are 4–9 MB each. Committing them bloats the repo; pulling them from a CDN breaks offline use.
-3. Everyone re-implements the same init / task lifecycle / result parsing glue.
+3. `getUserMedia` is unreliable in WKWebView on macOS, so "just open the camera in JS" is not a plan.
+4. Everyone re-implements the same init / task lifecycle / result parsing glue.
 
 This plugin packages that glue so the app side stays a few lines of TypeScript.
 
-### Scope
+## Scope
 
-- **In v1:** `hand_landmarker` and `gesture_recognizer`, static image + video stream modes, model download with SHA256 verification and offline-first caching.
-- **Not in v1:** training or custom model conversion, AI Edge LLM inference, a non-Tauri web build (use the official `@mediapipe/tasks-vision` directly there).
-- **Camera capture is the app's job.** The plugin does inference only — see [Camera](#camera) for the platform caveats and recommended approaches.
+| In v1 | Not in v1 |
+|---|---|
+| `hand_landmarker`, `gesture_recognizer` | Training or custom model conversion |
+| Static image and video-stream modes | AI Edge LLM inference |
+| Model download + SHA256 verification + local-first cache | A non-Tauri web build (use official `@mediapipe/tasks-vision`) |
+| macOS / Windows / Linux | Camera capture — see [Camera](#camera) |
 
-### Planned API
+## Planned API
+
+### 1. Register the plugin (Rust)
+
+```rust
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_mediapipe::init())
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+```
+
+And in `src-tauri/capabilities/default.json`:
+
+```json
+{
+  "identifier": "default",
+  "windows": ["main"],
+  "permissions": [
+    "mediapipe:allow-init",
+    "mediapipe:allow-ensure-model",
+    "mediapipe:allow-download",
+    "mediapipe:allow-create-task",
+    "mediapipe:allow-close-task",
+    "mediapipe:allow-process-frame",
+    "mediapipe:allow-stream"
+  ]
+}
+```
+
+`allow-download` is a separate permission: remove it and the plugin never touches the network.
+
+### 2. Static image — 21 landmarks from a picture
 
 ```ts
-import { init, ensureModel, createTask, startStream } from "tauri-plugin-mediapipe";
+import { init, ensureModel, createTask, processFrame, closeTask } from "tauri-plugin-mediapipe";
 
-await init();
-await ensureModel("hand_landmarker"); // local copy first, download only if allowed
+await init();                                   // must be called once, before anything else
+await ensureModel("hand_landmarker");           // local copy first; downloads only if allowed
 
 const task = await createTask("hand_landmarker", { numHands: 2, delegate: "GPU" });
 
-// feed frames from a <video>, ImageBitmap or canvas
-await startStream(task.id, videoEl, (result) => {
-  for (const hand of result.hands) console.log(hand.landmarks); // 21 normalized points
-});
+const bitmap = await createImageBitmap(await fetch("/hand.jpg").then((r) => r.blob()));
+const result = await processFrame(task.id, bitmap);
+
+for (const hand of result.hands) {
+  console.log(hand.handedness, hand.landmarks); // "Left" | "Right", 21 normalized {x, y, z} points
+}
+
+await closeTask(task.id);                       // frees the WASM graph; further calls → MP_TASK_CLOSED
 ```
 
-Error codes use a fixed `MP_*` prefix (`MP_MODEL_MISSING`, `MP_TASK_CLOSED`, …) so they are stable across releases.
+### 3. Video stream — landmarks per frame via callback
 
-### Platform notes (target)
+```ts
+import { startStream, stopStream, type HandResult } from "tauri-plugin-mediapipe";
+
+const video = document.querySelector("video") as HTMLVideoElement; // fed by your capture pipeline
+
+await startStream(task.id, video, (result: HandResult) => {
+  drawSkeleton(result.hands[0]?.landmarks ?? []);  // runs on every processed frame
+});
+
+// later
+await stopStream(task.id);
+```
+
+The stream keeps at most 2 frames in flight and drops the oldest when full, so a slow consumer never builds latency.
+
+### 4. Gesture recognizer — "Thumb_Up", "Victory", …
+
+```ts
+import { createTask, processFrame, type GestureResult } from "tauri-plugin-mediapipe";
+
+await ensureModel("gesture_recognizer");
+const gesture = await createTask("gesture_recognizer", { numHands: 1 });
+
+const result = await processFrame<GestureResult>(gesture.id, bitmap);
+console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // e.g. "Thumb_Up" 0.94
+```
+
+### Errors
+
+Every rejection carries a stable code with the `MP_` prefix, so you can branch on it without parsing messages:
+
+| Code | Meaning |
+|---|---|
+| `MP_NOT_INITIALIZED` | `init()` was not called |
+| `MP_MODEL_MISSING` | Model not found locally and download not allowed / failed |
+| `MP_MODEL_CORRUPT` | SHA256 mismatch — delete the cache and call `ensureModel` again |
+| `MP_TASK_CLOSED` | The task was closed; create a new one |
+| `MP_ENGINE_INIT_FAILED` | GPU delegate unavailable — retry with `delegate: "CPU"` |
+
+## Platform notes (target)
 
 | Platform | WebView | Notes |
 |---|---|---|
-| macOS | WKWebView | GPU delegate measured at ~9 ms/frame (Apple Silicon), see ADR |
-| Windows | WebView2 (Chromium) | expected to be the most forgiving; not yet measured |
+| macOS | WKWebView | GPU delegate measured at ~9 ms/frame (Apple Silicon) — see ADR |
+| Windows | WebView2 (Chromium) | Expected to be the most forgiving; not yet measured |
 | Linux | WebKitGTK | GPU delegate may be unavailable; CPU + SIMD path to be validated |
 
-### Camera
+## Camera
 
-The plugin does not open cameras. In your app, either:
+The plugin does **inference only**. Opening the camera is the app's job, and on macOS the usual web approach is the fragile one:
 
-- **Front-end `getUserMedia`** — simplest, but WKWebView on macOS is unreliable for this.
-- **Rust-side capture (`nokhwa` or similar)** — push frames to the plugin via `ImageBitmap` / raw RGBA. More reliable on macOS; requires `NSCameraUsageDescription` in `Info.plist`.
+| Approach | How | Caveats |
+|---|---|---|
+| Front-end `getUserMedia` | `navigator.mediaDevices.getUserMedia({ video: true })` → `<video>` | Simplest, but unreliable in WKWebView |
+| Rust-side capture | `nokhwa` (or similar) → send frames to the plugin | Reliable on macOS; needs `NSCameraUsageDescription` in `Info.plist` |
 
-### Privacy & offline
+Rust-side capture, sketch:
 
-Inference runs entirely on-device. The only network access is the optional model download, which is guarded by its own permission (`allow-download`) so you can ship a fully offline app by bundling models yourself.
-
-### Development
-
-```bash
-# spike probes used for the engine-path decision (not part of the shipped plugin)
-spike/wasm-probe/      # Path A: @mediapipe/tasks-vision inside WKWebView
-spike/sidecar-probe/   # Path B: Python sidecar, kept as the fallback
+```rust
+// Cargo.toml: nokhwa = { version = "0.10", features = ["input-native"] }
+let mut camera = nokhwa::Camera::new(
+    nokhwa::utils::CameraIndex::Index(0),
+    nokhwa::utils::RequestedFormat::new(nokhwa::utils::FrameFormat::MJPEG, nokhwa::utils::Resolution::new(640, 480)),
+)?;
+camera.open_stream()?;
+loop {
+    let frame = camera.frame()?;                  // decoded RGB
+    app.emit("camera-frame", frame.rgb_bytes()); // or push via a Tauri Channel
+}
 ```
 
-Architecture decisions live in [`docs/`](./docs). Roadmap: M1 contract & skeleton → M2 engine (hand_landmarker) → M3 streaming & perf → M4 gesture_recognizer & lifecycle → M5 docs & release.
+On the JS side, turn each frame into an `ImageBitmap` and call `processFrame`, or keep the frames in a `<canvas>` and stream from it.
 
-### License
+## Privacy & offline
 
-MIT © 2026 dsjerry. This project depends on [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe), licensed under Apache-2.0; the `.task` model files are distributed by Google under their own terms and are not bundled with this plugin.
+- Inference runs **entirely on-device**. No frame ever leaves the machine.
+- The only network access is the optional model download, guarded by `allow-download`. Remove that permission and the app is fully offline.
+- To ship a fully offline app: bundle the `.task` files yourself and point `ensureModel` at them; the plugin verifies SHA256 either way.
 
----
+## Development
 
-## 中文说明
+```bash
+spike/wasm-probe/      # Path A: @mediapipe/tasks-vision inside WKWebView   (chosen)
+spike/sidecar-probe/   # Path B: Python sidecar                             (fallback)
+```
 
-### 为什么做这个
+See [`spike/README.md`](./spike/README.md) to reproduce the numbers. Architecture decisions live in [`docs/`](./docs).
 
-在 Tauri 应用里用 MediaPipe，每个人都要重新踩一遍同样的坑：
+**Roadmap:** M1 contract & skeleton → M2 engine (`hand_landmarker`) → M3 streaming & performance → M4 `gesture_recognizer` & lifecycle → M5 docs & release.
 
-1. WebView 里 WASM 运行时、`.task` 模型、资源路径、打包规则全靠手工配置。
-2. 模型单个 4–9MB，放仓库不体面，放 CDN 又违背离线原则。
-3. 初始化、任务生命周期、结果解析这些胶水代码人人重写。
+## License
 
-这个插件把这些胶水封装好，应用侧只剩几行 TypeScript。
-
-### v1 范围
-
-- **做：** `hand_landmarker`、`gesture_recognizer`，静态图 + 视频流两种模式，模型下载 + SHA256 校验 + 本地优先缓存。
-- **不做：** 训练、自定义模型转换、AI Edge LLM 推理、非 Tauri 的 Web 版本。
-- **摄像头采集归应用。** 插件只负责推理；macOS 上 WKWebView 的 `getUserMedia` 不稳定，推荐 Rust 侧采集后把帧送进来，并在 `Info.plist` 里声明 `NSCameraUsageDescription`。
-
-### 隐私与离线
-
-推理全部在本地完成。唯一的联网行为是可选的模型下载，且有独立权限（`allow-download`）控制，可以做成完全离线的应用。
-
-### 当前进展
-
-技术选型已完成，结论是 **WASM in WebView**（单帧约 9ms，Apple Silicon），详见 [ADR-0001](./docs/adr-0001-engine-path.md)。`spike/` 目录是决策时用的探针代码，不属于发布物。下一步是 M1：先定 TS/Rust 契约与仓库骨架。
-
-### 许可证
-
-MIT © 2026 dsjerry。依赖 MediaPipe Tasks Vision（Apache-2.0）；`.task` 模型文件由 Google 按其自身条款分发，不随本插件打包。
+MIT © 2026 dsjerry. Depends on [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) (Apache-2.0). The `.task` model files are distributed by Google under their own terms and are not bundled with this plugin.
