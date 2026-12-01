@@ -1,0 +1,32 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Node
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Python（spike/sidecar-probe）
+.venv/
+__pycache__/
+*.pyc
+pyinstaller-build/
+pyinstaller-dist/
+
+# 模型文件不进仓库（运行时下载并校验 SHA256）
+*.task
+
+# 探针运行日志与本地构建产物
+spike/**/probe-run.log
+spike/**/build/
+spike/**/dist/
+# WASM 运行时由 spike/wasm-probe/setup-wasm.sh 从 node_modules 复制
+spike/wasm-probe/public/wasm/
+
+# OS / 编辑器
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

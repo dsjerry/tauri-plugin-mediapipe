@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>wasm-probe</title>
+    <script>
+      // 探针用：把任何脚本错误 / 资源加载失败 / 未处理 rejection 回传到 vite 中间件
+      const rep = (s) => fetch("/__report", { method: "POST", body: s }).catch(() => {});
+      window.addEventListener("error", (e) => rep("WINDOW ERROR: " + (e.message || "") + " @ " + (e.filename || (e.target && e.target.src) || "?") + ":" + (e.lineno || "") + "\n" + ((e.error && e.error.stack) || "").slice(0, 400)), true);
+      window.addEventListener("unhandledrejection", (e) => rep("UNHANDLED: " + String(e.reason) + "\n" + ((e.reason && e.reason.stack) || "").slice(0, 400)));
+      rep("HOOK INSTALLED");
+    </script>
+  </head>
+  <body>
+    <pre id="out">running…</pre>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
