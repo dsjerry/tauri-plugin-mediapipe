@@ -13,10 +13,10 @@ M0 决策门（[ADR-0001](../docs/adr-0001-engine-path.md)）的实测代码。*
 cd spike/wasm-probe
 npm install                 # 需与 src-tauri/Cargo.toml 的 tauri 版本同 minor
 ./setup-wasm.sh             # 复制 WASM 运行时到 public/wasm
-curl -L -o public/hand_landmarker.task \
-  https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
 cargo tauri dev             # 页面每一步都会 POST /__report，终端里看 REPORT: 行
 ```
+
+模型文件 `hand_landmarker.task` 放到 `public/` 下：优先从[本仓库 Releases](https://github.com/dsjerry/tauri-plugin-mediapipe/releases) 获取，没有则按 [ADR](../docs/adr-0001-engine-path.md) 记录的官方地址与 SHA256 自行获取校验。模型不进仓库。
 
 `vite.config.ts` 里的 `REQ:` / `REPORT:` 中间件是为了在没有桌面控制工具时诊断页面而加的，正常开发可以删掉。
 
@@ -26,9 +26,7 @@ cargo tauri dev             # 页面每一步都会 POST /__report，终端里�
 cd spike/sidecar-probe
 uv venv --python 3.12 && source .venv/bin/activate
 uv pip install mediapipe pyinstaller
-curl -L -o gesture_recognizer.task \
-  https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/latest/gesture_recognizer.task
-python bench.py .                                   # venv 直跑
+python bench.py .                                   # venv 直跑（gesture_recognizer.task 同样放本目录，来源同上）
 ./build.sh && python bench.py dist/mediapipe-sidecar  # 打包产物
 ```
 

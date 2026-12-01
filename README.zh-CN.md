@@ -47,6 +47,23 @@ npm  install tauri-plugin-mediapipe     # JS 半边：你直接调用的 API，�
 
 Rust 半边从不接触帧数据，所有推理都在 WebView 里完成。
 
+### 模型从哪来
+
+`.task` 模型文件不随任何一个包分发。`ensureModel()` 按以下顺序获取：
+
+1. 应用数据目录里**已有的本地副本** → 直接用（完全离线）。
+2. **本仓库的 GitHub Releases**（[发布页](https://github.com/dsjerry/tauri-plugin-mediapipe/releases)）—— 仅在授予了 `allow-download` 权限时。
+3. **MediaPipe 官方模型桶** —— release 资源不可用时的兜底。
+
+每个文件落盘前都会比对固定的 SHA256；不匹配则返回 `MP_MODEL_CORRUPT`，且不写入缓存。
+
+| 模型 | 大小 | SHA256 |
+|---|---|---|
+| `hand_landmarker` | 7.8 MB | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
+| `gesture_recognizer` | 8.0 MB | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
+
+想做完全离线的应用，把文件预先放进数据目录（或自行打包并跳过 `ensureModel`）即可 —— 见[隐私与离线](#隐私与离线)。
+
 ### 1. 注册插件（Rust 侧）
 
 ```rust

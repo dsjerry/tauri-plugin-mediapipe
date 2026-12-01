@@ -47,6 +47,23 @@ npm  install tauri-plugin-mediapipe     # JS half:   the API you call, plus the 
 
 The Rust half never touches frames; all inference happens in the WebView.
 
+### Models — where they come from
+
+`.task` model files are not bundled with either package. `ensureModel()` resolves them in this order:
+
+1. **Local copy** already in the app's data directory → use it (works fully offline).
+2. **This repo's GitHub Releases** ([releases page](https://github.com/dsjerry/tauri-plugin-mediapipe/releases)) — only if the `allow-download` permission is granted.
+3. **Official MediaPipe model bucket** — fallback if the release asset is unavailable.
+
+Every file is verified against a pinned SHA256 before it is written to disk; a mismatch yields `MP_MODEL_CORRUPT` and nothing is cached.
+
+| Model | Size | SHA256 |
+|---|---|---|
+| `hand_landmarker` | 7.8 MB | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
+| `gesture_recognizer` | 8.0 MB | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
+
+To ship a fully offline app, pre-place the files in the data directory (or bundle them and skip `ensureModel`) — see [Privacy & offline](#privacy--offline).
+
 ### 1. Register the plugin (Rust)
 
 ```rust
