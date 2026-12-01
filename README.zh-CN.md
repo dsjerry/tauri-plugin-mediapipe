@@ -31,6 +31,22 @@
 
 ## 计划中的 API
 
+### 0. 安装 —— 一个插件，两个包
+
+和所有 Tauri v2 插件一样，它以 **同名 Rust crate + 同名 npm 包** 成对发布，两边都要装：
+
+```bash
+cargo add tauri-plugin-mediapipe        # Rust 半边：插件入口、权限、模型下载与缓存
+npm  install tauri-plugin-mediapipe     # JS 半边：你直接调用的 API，外加 MediaPipe WASM 引擎
+```
+
+| 半边 | 负责什么 |
+|---|---|
+| Rust crate | `tauri_plugin_mediapipe::init()`、capability 权限、把 `.task` 模型下载 / SHA256 校验 / 缓存到应用数据目录 |
+| npm 包 | 下面的 TypeScript API、任务生命周期；并且因为引擎跑在 WebView 里（ADR-0001），`@mediapipe/tasks-vision` 这个依赖也在这一侧 |
+
+Rust 半边从不接触帧数据，所有推理都在 WebView 里完成。
+
 ### 1. 注册插件（Rust 侧）
 
 ```rust

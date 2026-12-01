@@ -31,6 +31,22 @@ This plugin packages that glue so the app side stays a few lines of TypeScript.
 
 ## Planned API
 
+### 0. Install — two halves, one plugin
+
+Like every Tauri v2 plugin this ships as a **Rust crate + an npm package with the same name**; you need both:
+
+```bash
+cargo add tauri-plugin-mediapipe        # Rust half: plugin entry, permissions, model download & cache
+npm  install tauri-plugin-mediapipe     # JS half:   the API you call, plus the MediaPipe WASM engine
+```
+
+| Half | Owns |
+|---|---|
+| Rust crate | `tauri_plugin_mediapipe::init()`, capability permissions, downloading / SHA256-verifying / caching `.task` models in the app data dir |
+| npm package | The TypeScript API below, task lifecycle, and — because the engine runs in the WebView (ADR-0001) — the `@mediapipe/tasks-vision` dependency itself |
+
+The Rust half never touches frames; all inference happens in the WebView.
+
 ### 1. Register the plugin (Rust)
 
 ```rust
