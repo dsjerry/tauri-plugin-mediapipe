@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["tauri", "tauri-plugin", "mediapipe", "hand-landmark", "gesture-recognition"]
 categories = ["gui", "multimedia", "api-bindings"]
 links = "tauri-plugin-mediapipe"
-exclude = ["examples/", "spike/", "guest-js/"]
+exclude = ["examples/", "spike/", "guest-js/", "permissions/schemas/"]
 
 [dependencies]
 tauri = { version = "2" }
