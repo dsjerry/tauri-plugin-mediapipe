@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **当前状态：** 技术调研已完成 —— 引擎路径在 [ADR-0001](./docs/adr-0001-engine-path.md) 中定为 WebView 内跑 WASM（Apple Silicon 实测约 9ms/帧）。下面的 API 是**计划中的契约**，尚未实现，现在还没有可 `npm install` 的东西；感兴趣可以先 star / watch。
+> **当前状态：pre-alpha。** 已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。Windows 与 Linux **尚未测试**。还未发布到 crates.io / npm，发布前请直接从 git 引用（见[安装](#0-安装--一个插件两个包)）。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
 
 ## 为什么做这个
 
@@ -29,23 +29,27 @@
 | 模型下载 + SHA256 校验 + 本地优先缓存 | 非 Tauri 的 Web 版本（请直接用官方 `@mediapipe/tasks-vision`） |
 | macOS / Windows / Linux | 摄像头采集 —— 见[摄像头](#摄像头) |
 
-## 计划中的 API
+## API
 
 ### 0. 安装 —— 一个插件，两个包
 
 和所有 Tauri v2 插件一样，它以 **同名 Rust crate + 同名 npm 包** 成对发布，两边都要装：
 
 ```bash
+# 发布后：
 cargo add tauri-plugin-mediapipe        # Rust 半边：插件入口、权限、模型下载与缓存
 npm  install tauri-plugin-mediapipe     # JS 半边：你直接调用的 API，外加 MediaPipe WASM 引擎
+
+# 发布前，从 git 引用：
+cargo add --git https://github.com/dsjerry/tauri-plugin-mediapipe tauri-plugin-mediapipe
+npm  install git+https://github.com/dsjerry/tauri-plugin-mediapipe.git
 ```
 
-| 半边 | 负责什么 |
-|---|---|
-| Rust crate | `tauri_plugin_mediapipe::init()`、capability 权限、把 `.task` 模型下载 / SHA256 校验 / 缓存到应用数据目录 |
-| npm 包 | 下面的 TypeScript API、任务生命周期；并且因为引擎跑在 WebView 里（ADR-0001），`@mediapipe/tasks-vision` 这个依赖也在这一侧 |
+**一个开发服务器注意事项（Vite）：** 本包通过自身模块的相对路径定位 WASM 运行时，依赖预打包会破坏这个路径。`tauri dev` 时在 `vite.config.ts` 加上这一行即可；生产构建无需任何配置。
 
-Rust 半边从不接触帧数据，所有推理都在 WebView 里完成。
+```ts
+export default defineConfig({ optimizeDeps: { exclude: ["tauri-plugin-mediapipe"] } });
+```
 
 ### 模型从哪来
 
@@ -81,68 +85,63 @@ fn main() {
 {
   "identifier": "default",
   "windows": ["main"],
-  "permissions": [
-    "mediapipe:allow-init",
-    "mediapipe:allow-ensure-model",
-    "mediapipe:allow-download",
-    "mediapipe:allow-create-task",
-    "mediapipe:allow-close-task",
-    "mediapipe:allow-process-frame",
-    "mediapipe:allow-stream"
-  ]
+  "permissions": ["core:default", "mediapipe:default", "mediapipe:allow-download"]
 }
 ```
 
-`allow-download` 是一条独立权限：去掉它，插件就绝不会联网。
+`mediapipe:default` 包含所有不离开本机的操作（init、本地模型查找、读取缓存模型）。`allow-download` 是唯一允许联网的权限 —— 去掉它，应用就是完全离线的。任务创建、推理和流式处理都在 WebView 内完成，不需要任何权限。
 
 ### 2. 静态图 —— 从一张图片拿到 21 个关键点
 
 ```ts
 import { init, ensureModel, createTask, processFrame, closeTask } from "tauri-plugin-mediapipe";
 
-await init();                                   // 必须最先调用一次
+await init();                                   // 最先调用一次
 await ensureModel("hand_landmarker");           // 本地有就用本地；没有且允许联网才下载
 
 const task = await createTask("hand_landmarker", { numHands: 2, delegate: "GPU" });
+// GPU → CPU 自动回退；task.delegate 告诉你实际用的是哪个。
+// 首次创建要编译 shader（冷启动数秒，之后约 150ms）。
 
 const bitmap = await createImageBitmap(await fetch("/hand.jpg").then((r) => r.blob()));
-const result = await processFrame(task.id, bitmap);
+const result = await processFrame(task, bitmap);   // 传 Task 对象而不是 task.id，结果类型才完整
 
 for (const hand of result.hands) {
-  console.log(hand.handedness, hand.landmarks); // "Left" | "Right"，21 个归一化 {x, y, z} 点
+  console.log(hand.handedness, hand.landmarks);    // "Left" | "Right"，21 个归一化 {x, y, z} 点
 }
 
-await closeTask(task.id);                       // 释放 WASM 计算图；再调用会得到 MP_TASK_CLOSED
+await closeTask(task);                            // 释放 WASM 计算图；再调用 → MP_TASK_CLOSED
 ```
 
 ### 3. 视频流 —— 每帧结果通过回调返回
 
 ```ts
-import { startStream, stopStream, type HandResult } from "tauri-plugin-mediapipe";
+import { startStream, stopStream } from "tauri-plugin-mediapipe";
 
 const video = document.querySelector("video") as HTMLVideoElement; // 由你的采集管线喂帧
 
-await startStream(task.id, video, (result: HandResult) => {
-  drawSkeleton(result.hands[0]?.landmarks ?? []);  // 每处理完一帧就会调用
+await startStream(task, video, (result) => {
+  drawSkeleton(result.hands[0]?.landmarks ?? []);   // 每处理完一帧就会调用
 });
 
-// 之后
-await stopStream(task.id);
+stopStream(task);                                   // 没有在跑的流时返回 false
 ```
 
-流式模式最多同时保留 2 帧待处理，满了就丢最旧的，消费再慢也不会累积延迟。
+流式模式每个动画帧只处理最新的一帧 —— 不排队，所以消费再慢也不会累积延迟。非摄像头来源可以直接传 `<canvas>` / `ImageBitmap`。
 
-### 4. 手势识别 —— "Thumb_Up"、"Victory"……
+### 4. 手势识别 —— "Open_Palm"、"Victory"、"Thumb_Up"……
 
 ```ts
-import { createTask, processFrame, type GestureResult } from "tauri-plugin-mediapipe";
+import { ensureModel, createTask, processFrame } from "tauri-plugin-mediapipe";
 
 await ensureModel("gesture_recognizer");
 const gesture = await createTask("gesture_recognizer", { numHands: 1 });
 
-const result = await processFrame<GestureResult>(gesture.id, bitmap);
-console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // 例如 "Thumb_Up" 0.94
+const result = await processFrame(gesture, bitmap);
+console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // 例如 "Open_Palm" 0.65
 ```
+
+多个任务（手部 + 手势，或同种多个）可以同时存在；退出时调用 `dispose()` 一次全部关闭。
 
 ### 错误码
 
@@ -151,18 +150,23 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // 例
 | 错误码 | 含义 |
 |---|---|
 | `MP_NOT_INITIALIZED` | 还没调用 `init()` |
-| `MP_MODEL_MISSING` | 本地没有模型，且不允许下载 / 下载失败 |
+| `MP_MODEL_MISSING` | 本地没有模型，且没有请求下载 |
+| `MP_DOWNLOAD_NOT_ALLOWED` | 本地没有模型，且缺少 `allow-download` 权限 |
+| `MP_MODEL_DOWNLOAD_FAILED` | 所有来源都失败（仓库 release、官方桶） |
 | `MP_MODEL_CORRUPT` | SHA256 不匹配 —— 删掉缓存后重新 `ensureModel` |
-| `MP_TASK_CLOSED` | 任务已关闭，需要重新创建 |
-| `MP_ENGINE_INIT_FAILED` | GPU delegate 不可用 —— 改用 `delegate: "CPU"` 重试 |
+| `MP_UNKNOWN_MODEL` | 不是 `hand_landmarker` / `gesture_recognizer` 之一 |
+| `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | id 不存在 / 任务已关闭 |
+| `MP_ENGINE_INIT_FAILED` | GPU 和 CPU 两种 delegate 都启动失败 |
 
-## 平台说明（目标）
+所有失败都是带 `.code` 的 `MediaPipeError`；`toMediaPipeError(e)` 可以把其他异常归一化成它。
+
+## 平台说明
 
 | 平台 | WebView | 说明 |
 |---|---|---|
-| macOS | WKWebView | GPU delegate 实测约 9ms/帧（Apple Silicon），见 ADR |
-| Windows | WebView2（Chromium） | 预期是最省事的平台，尚未实测 |
-| Linux | WebKitGTK | GPU delegate 可能不可用，CPU + SIMD 路径待验证 |
+| macOS | WKWebView | **已验证** —— 640×480 静态帧 17–20ms，视频流 65fps，Apple Silicon |
+| Windows | WebView2（Chromium） | 尚未测试（预期是最省事的平台） |
+| Linux | WebKitGTK | 尚未测试；GPU delegate 可能不可用 → 自动回退 CPU |
 
 ## 摄像头
 
@@ -199,13 +203,14 @@ JS 侧把每一帧转成 `ImageBitmap` 调 `processFrame`，或者把帧画进 `
 ## 开发
 
 ```bash
-spike/wasm-probe/      # 路径 A：@mediapipe/tasks-vision 跑在 WKWebView 里   （已选中）
-spike/sidecar-probe/   # 路径 B：Python sidecar                               （回退方案）
+cargo test                                   # Rust 半边
+cd guest-js && npm install && npm run build  # JS 半边 → dist/（同时复制 wasm 运行时）
+cd examples/hand-demo && npm install
+npm run tauri dev                            # 交互式 demo：静态图 → 视频流 → 手势
+MP_PROBE=1 npm run tauri dev                 # 自动化验收，最后输出 PROBE_RESULT PASS/FAIL
 ```
 
-复现这些数字的步骤见 [`spike/README.md`](./spike/README.md)。架构决策记录在 [`docs/`](./docs)。
-
-**路线图：** M1 契约与骨架 → M2 引擎接入（`hand_landmarker`）→ M3 流式与性能 → M4 `gesture_recognizer` 与生命周期 → M5 文档与发布。
+示例通过 `path` / `file:` 直接引用仓库里的两个半边，不需要先发布。决策记录在 [`docs/`](./docs)，支撑决策的探针代码在 [`spike/`](./spike/README.md)。
 
 ## 许可证
 

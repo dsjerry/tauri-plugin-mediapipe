@@ -30,3 +30,7 @@ spike/wasm-probe/public/wasm/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# library crate: lockfile is not committed
+/Cargo.lock
+examples/**/probe-run.log

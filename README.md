@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **Status:** research phase done — engine path decided in [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView, ~9 ms/frame on Apple Silicon). The API below is the **planned contract** and is not implemented yet. Nothing to `npm install` yet; star / watch the repo if you are interested.
+> **Status: pre-alpha.** Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. Windows and Linux are **not yet tested**. Not published to crates.io / npm yet — until then use it from git (see [Install](#0-install--two-halves-one-plugin)). Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
 
 ## Why
 
@@ -29,15 +29,26 @@ This plugin packages that glue so the app side stays a few lines of TypeScript.
 | Model download + SHA256 verification + local-first cache | A non-Tauri web build (use official `@mediapipe/tasks-vision`) |
 | macOS / Windows / Linux | Camera capture — see [Camera](#camera) |
 
-## Planned API
+## API
 
 ### 0. Install — two halves, one plugin
 
 Like every Tauri v2 plugin this ships as a **Rust crate + an npm package with the same name**; you need both:
 
 ```bash
+# once published:
 cargo add tauri-plugin-mediapipe        # Rust half: plugin entry, permissions, model download & cache
 npm  install tauri-plugin-mediapipe     # JS half:   the API you call, plus the MediaPipe WASM engine
+
+# until then, from git:
+cargo add --git https://github.com/dsjerry/tauri-plugin-mediapipe tauri-plugin-mediapipe
+npm  install git+https://github.com/dsjerry/tauri-plugin-mediapipe.git
+```
+
+**One dev-server note (Vite):** the package locates its WASM runtime relative to its own module, which dependency pre-bundling would break. Add this to `vite.config.ts` for `tauri dev`; production builds need nothing.
+
+```ts
+export default defineConfig({ optimizeDeps: { exclude: ["tauri-plugin-mediapipe"] } });
 ```
 
 | Half | Owns |
@@ -81,68 +92,63 @@ And in `src-tauri/capabilities/default.json`:
 {
   "identifier": "default",
   "windows": ["main"],
-  "permissions": [
-    "mediapipe:allow-init",
-    "mediapipe:allow-ensure-model",
-    "mediapipe:allow-download",
-    "mediapipe:allow-create-task",
-    "mediapipe:allow-close-task",
-    "mediapipe:allow-process-frame",
-    "mediapipe:allow-stream"
-  ]
+  "permissions": ["core:default", "mediapipe:default", "mediapipe:allow-download"]
 }
 ```
 
-`allow-download` is a separate permission: remove it and the plugin never touches the network.
+`mediapipe:default` grants everything that stays on disk (init, local model lookup, reading cached models). `allow-download` is the only permission that lets the plugin touch the network — remove it and the app is fully offline. Task creation, inference and streams run inside the WebView and need no permission.
 
 ### 2. Static image — 21 landmarks from a picture
 
 ```ts
 import { init, ensureModel, createTask, processFrame, closeTask } from "tauri-plugin-mediapipe";
 
-await init();                                   // must be called once, before anything else
+await init();                                   // once, before anything else
 await ensureModel("hand_landmarker");           // local copy first; downloads only if allowed
 
 const task = await createTask("hand_landmarker", { numHands: 2, delegate: "GPU" });
+// GPU → CPU fallback is automatic; `task.delegate` tells you what you got.
+// First creation compiles shaders (several seconds cold, ~150 ms afterwards).
 
 const bitmap = await createImageBitmap(await fetch("/hand.jpg").then((r) => r.blob()));
-const result = await processFrame(task.id, bitmap);
+const result = await processFrame(task, bitmap);   // pass the Task, not task.id, for a typed result
 
 for (const hand of result.hands) {
-  console.log(hand.handedness, hand.landmarks); // "Left" | "Right", 21 normalized {x, y, z} points
+  console.log(hand.handedness, hand.landmarks);    // "Left" | "Right", 21 normalized {x, y, z} points
 }
 
-await closeTask(task.id);                       // frees the WASM graph; further calls → MP_TASK_CLOSED
+await closeTask(task);                            // frees the WASM graph; later calls → MP_TASK_CLOSED
 ```
 
 ### 3. Video stream — landmarks per frame via callback
 
 ```ts
-import { startStream, stopStream, type HandResult } from "tauri-plugin-mediapipe";
+import { startStream, stopStream } from "tauri-plugin-mediapipe";
 
 const video = document.querySelector("video") as HTMLVideoElement; // fed by your capture pipeline
 
-await startStream(task.id, video, (result: HandResult) => {
-  drawSkeleton(result.hands[0]?.landmarks ?? []);  // runs on every processed frame
+await startStream(task, video, (result) => {
+  drawSkeleton(result.hands[0]?.landmarks ?? []);   // runs for every processed frame
 });
 
-// later
-await stopStream(task.id);
+stopStream(task);                                   // returns false if nothing was running
 ```
 
-The stream keeps at most 2 frames in flight and drops the oldest when full, so a slow consumer never builds latency.
+The stream processes only the latest frame on each animation tick — nothing is queued, so a slow consumer never builds latency. Pass a `<canvas>`/`ImageBitmap` instead of a `<video>` for non-camera sources.
 
-### 4. Gesture recognizer — "Thumb_Up", "Victory", …
+### 4. Gesture recognizer — "Open_Palm", "Victory", "Thumb_Up", …
 
 ```ts
-import { createTask, processFrame, type GestureResult } from "tauri-plugin-mediapipe";
+import { ensureModel, createTask, processFrame } from "tauri-plugin-mediapipe";
 
 await ensureModel("gesture_recognizer");
 const gesture = await createTask("gesture_recognizer", { numHands: 1 });
 
-const result = await processFrame<GestureResult>(gesture.id, bitmap);
-console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // e.g. "Thumb_Up" 0.94
+const result = await processFrame(gesture, bitmap);
+console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // e.g. "Open_Palm" 0.65
 ```
+
+Several tasks (hand + gesture, or two of the same kind) can live at once; `dispose()` closes all of them on exit.
 
 ### Errors
 
@@ -151,18 +157,23 @@ Every rejection carries a stable code with the `MP_` prefix, so you can branch o
 | Code | Meaning |
 |---|---|
 | `MP_NOT_INITIALIZED` | `init()` was not called |
-| `MP_MODEL_MISSING` | Model not found locally and download not allowed / failed |
-| `MP_MODEL_CORRUPT` | SHA256 mismatch — delete the cache and call `ensureModel` again |
-| `MP_TASK_CLOSED` | The task was closed; create a new one |
-| `MP_ENGINE_INIT_FAILED` | GPU delegate unavailable — retry with `delegate: "CPU"` |
+| `MP_MODEL_MISSING` | Model not cached and download was not requested |
+| `MP_DOWNLOAD_NOT_ALLOWED` | Model not cached and the `allow-download` permission is missing |
+| `MP_MODEL_DOWNLOAD_FAILED` | Every source failed (repo release, then official bucket) |
+| `MP_MODEL_CORRUPT` | SHA256 mismatch — delete the cached file and call `ensureModel` again |
+| `MP_UNKNOWN_MODEL` | Not one of `hand_landmarker` / `gesture_recognizer` |
+| `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
+| `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed to start |
 
-## Platform notes (target)
+All rejections are `MediaPipeError` instances with `.code`; `toMediaPipeError(e)` normalizes anything else.
+
+## Platform notes
 
 | Platform | WebView | Notes |
 |---|---|---|
-| macOS | WKWebView | GPU delegate measured at ~9 ms/frame (Apple Silicon) — see ADR |
-| Windows | WebView2 (Chromium) | Expected to be the most forgiving; not yet measured |
-| Linux | WebKitGTK | GPU delegate may be unavailable; CPU + SIMD path to be validated |
+| macOS | WKWebView | **Verified** — 17–20 ms per 640×480 static frame, 65 fps stream, Apple Silicon |
+| Windows | WebView2 (Chromium) | Not yet tested (expected to be the easiest platform) |
+| Linux | WebKitGTK | Not yet tested; GPU delegate may be unavailable → automatic CPU fallback |
 
 ## Camera
 
@@ -199,13 +210,14 @@ On the JS side, turn each frame into an `ImageBitmap` and call `processFrame`, o
 ## Development
 
 ```bash
-spike/wasm-probe/      # Path A: @mediapipe/tasks-vision inside WKWebView   (chosen)
-spike/sidecar-probe/   # Path B: Python sidecar                             (fallback)
+cargo test                                   # Rust half
+cd guest-js && npm install && npm run build  # JS half → dist/ (+ wasm runtime copied in)
+cd examples/hand-demo && npm install
+npm run tauri dev                            # interactive demo: image → stream → gesture
+MP_PROBE=1 npm run tauri dev                 # automated acceptance run; ends with PROBE_RESULT PASS/FAIL
 ```
 
-See [`spike/README.md`](./spike/README.md) to reproduce the numbers. Architecture decisions live in [`docs/`](./docs).
-
-**Roadmap:** M1 contract & skeleton → M2 engine (`hand_landmarker`) → M3 streaming & performance → M4 `gesture_recognizer` & lifecycle → M5 docs & release.
+The example links both halves from the repo (`path` / `file:`), so nothing needs publishing first. Decision records live in [`docs/`](./docs); the engine-path probes behind them in [`spike/`](./spike/README.md).
 
 ## License
 

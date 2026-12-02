@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>tauri-plugin-mediapipe · hand-demo</title>
+    <style>
+      :root { color-scheme: light dark; font-family: -apple-system, Inter, system-ui, sans-serif; }
+      body { margin: 0; padding: 20px; display: grid; grid-template-columns: 1fr 360px; gap: 20px; height: 100vh; box-sizing: border-box; }
+      canvas, video { max-width: 100%; background: #222; border-radius: 8px; }
+      video { display: none; }
+      .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+      button { padding: 6px 12px; border-radius: 6px; border: 1px solid #8884; background: #8882; cursor: pointer; }
+      button:disabled { opacity: .5; cursor: default; }
+      pre { background: #8881; padding: 10px; border-radius: 8px; height: calc(100vh - 140px); overflow: auto; font-size: 12px; margin: 0; white-space: pre-wrap; }
+      .badge { font-size: 12px; opacity: .7; }
+    </style>
+  </head>
+  <body>
+    <div>
+      <div class="buttons">
+        <button id="btn-init">1 · init + ensure model</button>
+        <button id="btn-static" disabled>2 · detect on image</button>
+        <button id="btn-stream" disabled>3 · stream (synthetic video)</button>
+        <button id="btn-stop" disabled>stop stream</button>
+        <button id="btn-gesture" disabled>4 · gesture on image</button>
+      </div>
+      <canvas id="view" width="640" height="640"></canvas>
+      <video id="src" muted playsinline></video>
+      <p class="badge">WASMs, models and lifecycle are handled by <code>tauri-plugin-mediapipe</code>. <span id="status"></span></p>
+    </div>
+    <pre id="log"></pre>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

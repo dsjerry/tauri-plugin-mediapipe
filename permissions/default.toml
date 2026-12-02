@@ -1,0 +1,7 @@
+[default]
+description = "Default permissions for tauri-plugin-mediapipe: everything except network access."
+permissions = [
+    "allow-init",
+    "allow-ensure-model",
+    "allow-read-model",
+]

@@ -1,0 +1,23 @@
+[package]
+name = "tauri-plugin-mediapipe"
+version = "0.1.0-alpha.1"
+description = "MediaPipe hand landmarks & gesture recognition for Tauri v2"
+edition = "2021"
+rust-version = "1.77"
+license = "MIT"
+repository = "https://github.com/dsjerry/tauri-plugin-mediapipe"
+readme = "README.md"
+keywords = ["tauri", "tauri-plugin", "mediapipe", "hand-landmark", "gesture-recognition"]
+categories = ["gui", "multimedia", "api-bindings"]
+links = "tauri-plugin-mediapipe"
+exclude = ["examples/", "spike/", "guest-js/"]
+
+[dependencies]
+tauri = { version = "2" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

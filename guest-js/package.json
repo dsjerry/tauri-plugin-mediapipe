@@ -1,0 +1,54 @@
+{
+  "name": "tauri-plugin-mediapipe",
+  "version": "0.1.0-alpha.1",
+  "description": "MediaPipe hand landmarks & gesture recognition for Tauri v2 — WASM wiring, model distribution and task lifecycle, done for you.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-wasm.mjs",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.22-rc.20250304"
+  },
+  "peerDependencies": {
+    "@tauri-apps/api": ">=2.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "typescript": "^5.6.0"
+  },
+  "keywords": [
+    "tauri",
+    "tauri-plugin",
+    "tauri-v2",
+    "mediapipe",
+    "hand-landmark",
+    "gesture-recognition",
+    "computer-vision",
+    "webassembly"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dsjerry/tauri-plugin-mediapipe"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

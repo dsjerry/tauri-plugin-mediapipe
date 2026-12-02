@@ -1,0 +1,11 @@
+# Semantic alias for `allow-download-model`: the only permission that lets the
+# plugin touch the network. Omit it for a fully offline app.
+[[permission]]
+identifier = "allow-download"
+description = "Allows downloading model files (this repo's GitHub Releases first, official MediaPipe bucket second)."
+commands.allow = ["download_model"]
+
+[[permission]]
+identifier = "deny-download"
+description = "Denies all network access for model downloads; only locally cached models can be used."
+commands.deny = ["download_model"]

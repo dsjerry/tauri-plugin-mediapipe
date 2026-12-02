@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "hand-demo: local model access plus download (remove allow-download for an offline-only build)",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "mediapipe:default",
+    "mediapipe:allow-download"
+  ]
+}
