@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **Status: pre-alpha.** Published as `0.1.0-alpha.2` on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe). Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. Windows and Linux are **not yet tested**. Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
+> **Status: pre-alpha.** Published as `0.1.0-alpha.3` on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe). Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. Windows and Linux are **not yet tested**. Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
 
 ## Why
 

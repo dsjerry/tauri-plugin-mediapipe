@@ -2,7 +2,7 @@
 
 **为 [Tauri v2](https://v2.tauri.app) 提供 MediaPipe 手部关键点与手势识别 —— WASM 接线、模型分发、任务生命周期都已替你做完。**
 
-[English](./README.md) | [简体中文](./README.zh-CN.md)
+[English](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) | [简体中文](https://www.npmjs.com/package/tauri-plugin-mediapipe)
 
 > **状态：pre-alpha（`0.1.0-alpha.1`）。** 已在 macOS（Apple Silicon，WKWebView）端到端验证：单手 21 个关键点、单张静态帧 17–20 ms、视频流约 65 fps。**Windows 与 Linux 尚未实测**。
 

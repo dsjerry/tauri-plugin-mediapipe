@@ -2,7 +2,7 @@
 
 **MediaPipe hand landmarks & gesture recognition for [Tauri v2](https://v2.tauri.app) — WASM wiring, model distribution and task lifecycle already done.**
 
-[English](./README.md) | [简体中文](./README.zh-CN.md)
+[English](https://www.npmjs.com/package/tauri-plugin-mediapipe) | [简体中文](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 
 > **Status: pre-alpha (`0.1.0-alpha.1`).** Verified end to end on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, ~65 fps on a video stream. Windows and Linux are **not yet tested**.
 

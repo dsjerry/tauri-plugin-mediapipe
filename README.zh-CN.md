@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **当前状态：pre-alpha。** 已作为 `0.1.0-alpha.2` 发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) 与 [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe)。已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。Windows 与 Linux **尚未测试**。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
+> **当前状态：pre-alpha。** 已作为 `0.1.0-alpha.3` 发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) 与 [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe)。已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。Windows 与 Linux **尚未测试**。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
 
 ## 为什么做这个
 
