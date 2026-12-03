@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **Status: pre-alpha.** Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. Windows and Linux are **not yet tested**. Not published to crates.io / npm yet — until then use it from git (see [Install](#0-install--two-halves-one-plugin)). Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
+> **Status: pre-alpha.** Published as `0.1.0-alpha.2` on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe). Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. Windows and Linux are **not yet tested**. Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
 
 ## Why
 
@@ -36,11 +36,10 @@ This plugin packages that glue so the app side stays a few lines of TypeScript.
 Like every Tauri v2 plugin this ships as a **Rust crate + an npm package with the same name**; you need both:
 
 ```bash
-# once published:
-cargo add tauri-plugin-mediapipe        # Rust half: plugin entry, permissions, model download & cache
-npm  install tauri-plugin-mediapipe     # JS half:   the API you call, plus the MediaPipe WASM engine
+cargo add tauri-plugin-mediapipe                # Rust half: plugin entry, permissions, model download & cache
+npm  install tauri-plugin-mediapipe@alpha       # JS half:   the API you call, plus the MediaPipe WASM engine
 
-# until then, from git:
+# or track main instead of the published alpha:
 cargo add --git https://github.com/dsjerry/tauri-plugin-mediapipe tauri-plugin-mediapipe
 npm  install git+https://github.com/dsjerry/tauri-plugin-mediapipe.git
 ```

@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **当前状态：pre-alpha。** 已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。Windows 与 Linux **尚未测试**。还未发布到 crates.io / npm，发布前请直接从 git 引用（见[安装](#0-安装--一个插件两个包)）。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
+> **当前状态：pre-alpha。** 已作为 `0.1.0-alpha.2` 发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) 与 [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe)。已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。Windows 与 Linux **尚未测试**。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
 
 ## 为什么做这个
 
@@ -36,11 +36,10 @@
 和所有 Tauri v2 插件一样，它以 **同名 Rust crate + 同名 npm 包** 成对发布，两边都要装：
 
 ```bash
-# 发布后：
-cargo add tauri-plugin-mediapipe        # Rust 半边：插件入口、权限、模型下载与缓存
-npm  install tauri-plugin-mediapipe     # JS 半边：你直接调用的 API，外加 MediaPipe WASM 引擎
+cargo add tauri-plugin-mediapipe                # Rust 半边：插件入口、权限、模型下载与缓存
+npm  install tauri-plugin-mediapipe@alpha       # JS 半边：你直接调用的 API，外加 MediaPipe WASM 引擎
 
-# 发布前，从 git 引用：
+# 或者跟 main 走、不用已发布的 alpha：
 cargo add --git https://github.com/dsjerry/tauri-plugin-mediapipe tauri-plugin-mediapipe
 npm  install git+https://github.com/dsjerry/tauri-plugin-mediapipe.git
 ```
