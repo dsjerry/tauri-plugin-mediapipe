@@ -51,6 +51,12 @@ export interface CreateTaskOptions {
    * Default `true`.
    */
   warmup?: boolean;
+  /**
+   * Keep the model bytes in memory after the first load so later tasks of the
+   * same model skip the IPC read (~8 MB per model). Default `true`; set `false`
+   * to save memory when creating tasks of many models.
+   */
+  cacheModelBytes?: boolean;
 }
 
 export interface Task<K extends ModelName = ModelName> {

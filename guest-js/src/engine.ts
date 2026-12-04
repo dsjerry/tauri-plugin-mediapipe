@@ -37,6 +37,10 @@ interface Fileset {
 const tasks = new Map<string, Entry>();
 const closedIds = new Set<string>();
 
+/** Per-model byte cache: one IPC read per model per process. Trades ~8 MB of
+ * memory for zero IPC on later tasks; disable per task via `cacheModelBytes`. */
+const modelBytesCache = new Map<ModelName, Uint8Array>();
+
 let fileset: Fileset | null = null;
 let initPromise: Promise<void> | null = null;
 let lastInit: InitInfoLike = { version: "", modelsDir: "", cached: [] };
@@ -74,11 +78,15 @@ export async function initialize(wasmBasePath?: string): Promise<InitInfoLike> {
         ? { wasmLoaderPath: `${wasmBasePath}/vision_wasm_internal.js`, wasmBinaryPath: `${wasmBasePath}/vision_wasm_internal.wasm` }
         : defaultFileset();
     } catch (e) {
-      initPromise = null;
       throw new MediaPipeError(ErrorCodes.INIT_FAILED, toMediaPipeError(e).message);
     }
     lastInit = info;
-  })();
+  })().catch((e) => {
+    // A failed init must not poison every later call: drop the rejected
+    // promise so the next init() can retry. The original error passes through.
+    initPromise = null;
+    throw e;
+  });
   return initPromise.then(() => lastInit);
 }
 
@@ -87,12 +95,26 @@ export function ensureModelLocal(name: ModelName): Promise<ModelStatus> {
 }
 
 export function downloadModel(name: ModelName): Promise<ModelStatus> {
-  return invoke<ModelStatus>("plugin:mediapipe|download_model", { name });
+  return invoke<ModelStatus>("plugin:mediapipe|download_model", { name }).then((status) => {
+    // Cached bytes may predate the fresh download on disk.
+    modelBytesCache.delete(name);
+    return status;
+  });
 }
 
 export async function readModelBytes(name: ModelName): Promise<Uint8Array> {
   const buf = await invoke<ArrayBuffer>("plugin:mediapipe|read_model", { name });
   return new Uint8Array(buf);
+}
+
+/** Model bytes with the per-model cache applied; the second task of the same
+ * model skips the IPC round-trip entirely. */
+async function cachedModelBytes(name: ModelName, useCache: boolean): Promise<Uint8Array> {
+  const hit = useCache ? modelBytesCache.get(name) : undefined;
+  if (hit) return hit;
+  const bytes = await readModelBytes(name);
+  if (useCache) modelBytesCache.set(name, bytes);
+  return bytes;
 }
 
 export function getEntry(taskId: string): Entry {
@@ -123,7 +145,7 @@ export async function createEntry<K extends ModelName>(
   assertInitialized();
   let bytes: Uint8Array;
   try {
-    bytes = await readModelBytes(kind);
+    bytes = await cachedModelBytes(kind, opts.cacheModelBytes !== false);
   } catch (e) {
     throw toMediaPipeError(e);
   }
