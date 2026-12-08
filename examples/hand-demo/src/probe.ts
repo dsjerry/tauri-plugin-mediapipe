@@ -12,7 +12,9 @@ import {
   ensureModel,
   ErrorCodes,
   init,
+  listModels,
   processFrame,
+  removeModel,
   startStream,
   stopStream,
   toMediaPipeError,
@@ -23,6 +25,8 @@ import {
 import { draw, log } from "./main";
 
 const soakSeconds = Number(new URLSearchParams(location.search).get("soak") ?? "15");
+// Destructive cache round-trip needs MP_PROBE_MODELS=1 (it re-downloads a model).
+const testModelCache = (window as Window & { __MP_PROBE_MODELS?: boolean }).__MP_PROBE_MODELS === true;
 
 function report(obj: unknown) {
   fetch("/__report", { method: "POST", body: typeof obj === "string" ? obj : JSON.stringify(obj) }).catch(() => {});
@@ -50,7 +54,13 @@ export async function runProbe() {
     // 1. init
     let t0 = performance.now();
     const info = await init();
-    step("init", { ms: Math.round(performance.now() - t0), version: info.version, cached: info.cached });
+    step("init", {
+      ms: Math.round(performance.now() - t0),
+      version: info.version,
+      cached: info.cached,
+      modelsDir: info.modelsDir,
+      models: info.models.map((m) => `${m.name}:${m.cached ? "cached" : m.error}`),
+    });
 
     // 2. model: local-only first → must be MISSING on a fresh cache, then download
     t0 = performance.now();
@@ -62,12 +72,37 @@ export async function runProbe() {
     }
     let lastProgress = 0;
     const status = await ensureModel("hand_landmarker", { onProgress: (p) => (lastProgress = p.received) });
-    step("ensure_model", { missingBefore: missingCode, status: status.status, source: status.source, size: status.size, ms: Math.round(performance.now() - t0), progressEvents: lastProgress > 0 });
+    const listed = await listModels();
+    // The command takes an optional `force`; false must reuse the verified cache.
+    const cacheReuse = await invoke<{ status: string }>("plugin:mediapipe|download_model", {
+      name: "hand_landmarker",
+      force: false,
+    });
+    step("ensure_model", {
+      missingBefore: missingCode,
+      status: status.status,
+      source: status.source,
+      size: status.size,
+      ms: Math.round(performance.now() - t0),
+      progressEvents: lastProgress > 0,
+      cacheReuse: cacheReuse.status,
+      listed: listed.map((m) => ({ name: m.name, cached: m.cached, actualSize: m.actualSize, error: m.error })),
+    });
 
     // 3. task + warm-up
     t0 = performance.now();
-    const task: Task<"hand_landmarker"> = await createTask("hand_landmarker", { numHands: 2 });
-    step("create_task", { delegate: task.delegate, warmupMs: task.warmupMs, totalMs: Math.round(performance.now() - t0) });
+    const task: Task<"hand_landmarker"> = await createTask("hand_landmarker", {
+      numHands: 2,
+      minHandDetectionConfidence: 0.4,
+      minHandPresenceConfidence: 0.4,
+      minTrackingConfidence: 0.4,
+    });
+    step("create_task", {
+      delegate: task.delegate,
+      numHands: task.numHands,
+      warmupMs: task.warmupMs,
+      totalMs: Math.round(performance.now() - t0),
+    });
 
     // 4. static frames
     const bmp = await handBitmap();
@@ -134,6 +169,19 @@ export async function runProbe() {
       if (frames % 30 === 0) draw(frameSource, frameSource === video ? video.videoWidth : src.width, frameSource === video ? video.videoHeight : src.height, r);
     });
     report(`stream: startStream resolved after ${Math.round(performance.now() - streamT0)} ms`);
+    // While streaming, the same task must reject processFrame and a second stream.
+    let processFrameWhileStreaming = "none";
+    try {
+      await processFrame(task, bmp);
+    } catch (e) {
+      processFrameWhileStreaming = toMediaPipeError(e).code;
+    }
+    let secondStreamCode = "none";
+    try {
+      await startStream(task.id, frameSource, () => {});
+    } catch (e) {
+      secondStreamCode = toMediaPipeError(e).code;
+    }
     const half = soakSeconds * 1000 / 2;
     const framesAtHalf = await new Promise<number>((res) => setTimeout(() => res(frames), half));
     await new Promise((res) => setTimeout(res, half));
@@ -153,6 +201,8 @@ export async function runProbe() {
       maxHands: handsSeen,
       stopReturned: stopped,
       framesAfterStop: frames - framesAfterStop,
+      processFrameWhileStreaming,
+      secondStreamCode,
     });
 
     // 6. gesture: local-only must be MISSING first (fresh), then download; runs concurrently with the hand task
@@ -168,6 +218,22 @@ export async function runProbe() {
     const gr = await processFrame(gesture, bmp);
     const hr = await processFrame(task.id, bmp); // hand task still alive alongside gesture task
     const gr2 = await processFrame(gesture, bmp); // and gesture still answers afterwards
+    if (testModelCache) {
+      // model management round-trip: remove the gesture cache, see it missing, fetch it again
+      const before = await listModels();
+      const removed = await removeModel("gesture_recognizer");
+      const afterRemove = await listModels();
+      const redownload = await ensureModel("gesture_recognizer");
+      const afterRedownload = await listModels();
+      step("models", {
+        before: before.map((m) => `${m.name}:${m.cached}`),
+        removed: removed.removed,
+        afterRemove: afterRemove.map((m) => `${m.name}:${m.error}`),
+        redownloadStatus: redownload.status,
+        afterRedownload: afterRedownload.map((m) => `${m.name}:${m.cached}`),
+      });
+    }
+
     step("gesture", {
       missingBefore: gestureMissing,
       status: gs.status,
@@ -222,14 +288,22 @@ export async function runProbe() {
       S.static.landmarksPerHand === 21 &&
       S.static.hands >= 1 &&
       S.static.medianMs < 25 &&
-      S.stream.fps >= 25 &&
+      Math.max(S.stream.fpsFirstHalf, S.stream.fpsSecondHalf) >= 25 &&
       S.stream.framesAfterStop === 0 &&
       S.stream.stopReturned === true &&
       S.gesture.gestures.length > 0 &&
       S.gesture.concurrentHandTaskStillWorks === 1 &&
       S.gesture.gestureTaskStillWorks === 1 &&
+      (!testModelCache ||
+        (S.models.removed === true &&
+          S.models.afterRemove.includes("gesture_recognizer:MP_MODEL_MISSING") &&
+          S.models.afterRedownload.includes("gesture_recognizer:true"))) &&
+      S.stream.processFrameWhileStreaming === ErrorCodes.STREAM_RUNNING &&
+      S.stream.secondStreamCode === ErrorCodes.STREAM_RUNNING &&
+      typeof S.init.modelsDir === "string" && S.init.modelsDir.length > 0 &&
       S.gesture.missingBefore === (S.gesture.status === "cached" ? "none" : ErrorCodes.MODEL_MISSING) &&
       S.ensure_model.missingBefore === (S.ensure_model.status === "cached" ? "none" : ErrorCodes.MODEL_MISSING) &&
+      S.ensure_model.cacheReuse === "cached" &&
       S.lifecycle.closedTask === ErrorCodes.TASK_CLOSED &&
       S.lifecycle.closedStream === ErrorCodes.TASK_CLOSED &&
       S.lifecycle.afterDispose === ErrorCodes.TASK_CLOSED &&

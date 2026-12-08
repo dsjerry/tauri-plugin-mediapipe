@@ -81,6 +81,7 @@ async function loadHandImage(): Promise<ImageBitmap> {
 declare global {
   interface Window {
     __MP_PROBE?: boolean;
+    __MP_PROBE_MODELS?: boolean;
   }
 }
 

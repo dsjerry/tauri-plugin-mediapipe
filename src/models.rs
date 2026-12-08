@@ -3,12 +3,18 @@
 //! Resolution order (see README): local copy → this repo's GitHub Releases →
 //! official MediaPipe bucket. Every file is verified against a pinned SHA256
 //! before it is written; nothing is cached on mismatch.
+//!
+//! Hashing an 8 MB file on every command is wasteful, so a successful
+//! verification is remembered for as long as the file's `(size, mtime)` pair
+//! stays the same. `write_atomic` and `remove_cached` invalidate that entry.
 
 use std::{
+    collections::HashMap,
     fs,
     io::Read,
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{Mutex, OnceLock},
+    time::{Duration, SystemTime},
 };
 
 use sha2::{Digest, Sha256};
@@ -67,29 +73,109 @@ pub fn local_path(models_dir: &Path, info: &ModelInfo) -> PathBuf {
     models_dir.join(info.file)
 }
 
-/// Returns Ok(()) if the file exists and matches the pinned hash.
-pub fn verify_file(path: &Path, info: &ModelInfo) -> MpResult<()> {
-    let mut f =
-        fs::File::open(path).map_err(|e| MpError::io(format!("open {}: {e}", path.display())))?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut f, &mut hasher)
-        .map_err(|e| MpError::io(format!("read {}: {e}", path.display())))?;
-    let digest = hex(&hasher.finalize());
+/// `(size, mtime)` stamp identifying one on-disk state of a file.
+type Stamp = (u64, u64);
+
+/// Verification results keyed by path → stamp. An unchanged file is hashed at
+/// most once per process; `write_atomic` / `remove_cached` invalidate entries.
+fn verified_cache() -> &'static Mutex<HashMap<PathBuf, Stamp>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Stamp>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_stamp(path: &Path) -> MpResult<Stamp> {
+    let meta =
+        fs::metadata(path).map_err(|e| MpError::io(format!("stat {}: {e}", path.display())))?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    Ok((meta.len(), mtime))
+}
+
+fn cache_get(path: &Path, stamp: Stamp) -> bool {
+    verified_cache()
+        .lock()
+        .map(|c| c.get(path) == Some(&stamp))
+        .unwrap_or(false)
+}
+
+fn cache_put(path: &Path, stamp: Stamp) {
+    if let Ok(mut c) = verified_cache().lock() {
+        c.insert(path.to_path_buf(), stamp);
+    }
+}
+
+fn cache_invalidate(path: &Path) {
+    if let Ok(mut c) = verified_cache().lock() {
+        c.remove(path);
+    }
+}
+
+fn missing(info: &ModelInfo) -> MpError {
+    MpError::new(
+        MODEL_MISSING,
+        format!(
+            "{} is not cached; call ensureModel with download enabled",
+            info.name
+        ),
+    )
+}
+
+fn size_mismatch(info: &ModelInfo, actual: u64) -> MpError {
+    MpError::new(
+        MODEL_CORRUPT,
+        format!(
+            "{} is {actual} bytes, expected {}; remove the cached file and run ensureModel again",
+            info.name, info.size
+        ),
+    )
+}
+
+fn check_digest(digest: &str, info: &ModelInfo) -> MpResult<()> {
     if digest == info.sha256 {
         Ok(())
     } else {
         Err(MpError::new(
             MODEL_CORRUPT,
             format!(
-                "{} has sha256 {digest}, expected {}; delete the cached file and run ensureModel again",
+                "{} has sha256 {digest}, expected {}; remove the cached file and run ensureModel again",
                 info.name, info.sha256
             ),
         ))
     }
 }
 
+/// Returns Ok(()) if the file exists and matches the pinned hash. A cheap
+/// `info.size` check rejects wrong-sized files before hashing, and a file whose
+/// `(size, mtime)` stamp was verified before is not hashed again.
+pub fn verify_file(path: &Path, info: &ModelInfo) -> MpResult<()> {
+    let stamp = file_stamp(path)?;
+    if cache_get(path, stamp) {
+        return Ok(());
+    }
+    if stamp.0 != info.size {
+        return Err(size_mismatch(info, stamp.0));
+    }
+    let mut f =
+        fs::File::open(path).map_err(|e| MpError::io(format!("open {}: {e}", path.display())))?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut f, &mut hasher)
+        .map_err(|e| MpError::io(format!("read {}: {e}", path.display())))?;
+    check_digest(&hex(&hasher.finalize()), info)?;
+    cache_put(path, stamp);
+    Ok(())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+pub(crate) fn hex_for_test(bytes: &[u8]) -> String {
+    hex(bytes)
 }
 
 /// Download sources in priority order: this repo's Releases first, official bucket second.
@@ -169,37 +255,123 @@ fn info_hint() -> u64 {
     8 * 1024 * 1024
 }
 
-/// Write to `<path>.tmp` then rename, so a crash never leaves a half file under the real name.
+/// Write to a unique `<file>.tmp.<pid>.<nanos>` then rename, so a crash never
+/// leaves a half file under the real name and concurrent writers never share a
+/// temp file. The verification cache entry for `path` is dropped afterwards.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> MpResult<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)
             .map_err(|e| MpError::io(format!("create {}: {e}", dir.display())))?;
     }
-    let tmp = path.with_extension("task.tmp");
-    fs::write(&tmp, bytes).map_err(|e| MpError::io(format!("write {}: {e}", tmp.display())))?;
-    fs::rename(&tmp, path).map_err(|e| MpError::io(format!("rename {}: {e}", path.display())))?;
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp.{}.{nanos}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(MpError::io(format!("write {}: {e}", tmp.display())));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(MpError::io(format!(
+            "rename {} -> {}: {e}",
+            tmp.display(),
+            path.display()
+        )));
+    }
+    cache_invalidate(path);
     Ok(())
+}
+
+/// Removes the cached file (if any) and its verification-cache entry. Also
+/// cleans up temp files left behind by an interrupted download.
+pub fn remove_cached(models_dir: &Path, info: &ModelInfo) -> MpResult<bool> {
+    let path = local_path(models_dir, info);
+    cache_invalidate(&path);
+    let removed = match fs::remove_file(&path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(MpError::io(format!("remove {}: {e}", path.display()))),
+    };
+    if let Ok(entries) = fs::read_dir(models_dir) {
+        let prefix = format!("{}.tmp.", info.file);
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// Local-only resolution: cached file → Ok; missing → MODEL_MISSING; bad hash → MODEL_CORRUPT.
 pub fn resolve_local(models_dir: &Path, info: &ModelInfo) -> MpResult<PathBuf> {
     let path = local_path(models_dir, info);
     if !path.exists() {
-        return Err(MpError::new(
-            MODEL_MISSING,
-            format!(
-                "{} is not cached; call ensureModel with download enabled",
-                info.name
-            ),
-        ));
+        return Err(missing(info));
     }
     verify_file(&path, info)?;
     Ok(path)
 }
 
+/// Reads the cached model in one IO pass and verifies the hash against the
+/// buffer instead of reading the file twice. Unchanged files are not re-hashed.
+pub fn read_verified(models_dir: &Path, info: &ModelInfo) -> MpResult<Vec<u8>> {
+    let path = local_path(models_dir, info);
+    if !path.exists() {
+        return Err(missing(info));
+    }
+    // Reject a wrong-sized file before pulling it into memory.
+    let before = file_stamp(&path)?;
+    if before.0 != info.size {
+        return Err(size_mismatch(info, before.0));
+    }
+    let bytes =
+        fs::read(&path).map_err(|e| MpError::io(format!("read {}: {e}", path.display())))?;
+    // Stamp taken after the read: if the file changed mid-read, the stamp misses
+    // the cache and the buffer is hashed (and rejected) instead of served stale.
+    let stamp = file_stamp(&path)?;
+    if cache_get(&path, stamp) {
+        return Ok(bytes);
+    }
+    if stamp.0 != info.size {
+        return Err(size_mismatch(info, stamp.0));
+    }
+    check_digest(&hex(&Sha256::digest(&bytes)), info)?;
+    cache_put(&path, stamp);
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mp-test-{tag}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn info_for(bytes: &[u8]) -> ModelInfo {
+        ModelInfo {
+            name: "t",
+            file: "t.task",
+            sha256: Box::leak(hex(&Sha256::digest(bytes)).into_boxed_str()),
+            size: bytes.len() as u64,
+            official_url: "",
+        }
+    }
 
     #[test]
     fn finds_known_models() {
@@ -216,19 +388,85 @@ mod tests {
 
     #[test]
     fn verifies_content_hash() {
-        let dir = std::env::temp_dir().join(format!("mp-test-{}", std::process::id()));
-        let info = ModelInfo {
-            name: "t",
-            file: "t.task",
-            sha256: Box::leak(hex(&Sha256::digest(b"hello")).into_boxed_str()),
-            size: 5,
-            official_url: "",
-        };
+        let dir = temp_dir("hash");
+        let info = info_for(b"hello");
         let path = local_path(&dir, &info);
         write_atomic(&path, b"hello").unwrap();
         assert!(verify_file(&path, &info).is_ok());
         write_atomic(&path, b"world").unwrap();
         assert_eq!(verify_file(&path, &info).unwrap_err().code, MODEL_CORRUPT);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn size_precheck_rejects_wrong_length() {
+        let dir = temp_dir("size");
+        let info = info_for(b"hello");
+        let path = local_path(&dir, &info);
+        write_atomic(&path, b"hi").unwrap();
+        let err = verify_file(&path, &info).unwrap_err();
+        assert_eq!(err.code, MODEL_CORRUPT);
+        assert!(err.message.contains("is 2 bytes, expected 5"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_verified_reads_and_verifies_once() {
+        let dir = temp_dir("read");
+        let info = info_for(b"hello");
+        let path = local_path(&dir, &info);
+        assert_eq!(read_verified(&dir, &info).unwrap_err().code, MODEL_MISSING);
+        write_atomic(&path, b"hello").unwrap();
+        assert_eq!(read_verified(&dir, &info).unwrap(), b"hello");
+        // Second read is served from the (size, mtime) verification cache.
+        assert_eq!(read_verified(&dir, &info).unwrap(), b"hello");
+        write_atomic(&path, b"world").unwrap();
+        assert_eq!(read_verified(&dir, &info).unwrap_err().code, MODEL_CORRUPT);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_leaves_no_tmp_and_invalidates_cache() {
+        let dir = temp_dir("tmp");
+        let info = info_for(b"hello");
+        let path = local_path(&dir, &info);
+        write_atomic(&path, b"hello").unwrap();
+        assert!(verify_file(&path, &info).is_ok());
+        write_atomic(&path, b"world").unwrap();
+        // The stale "verified" entry must not survive the rewrite.
+        assert_eq!(verify_file(&path, &info).unwrap_err().code, MODEL_CORRUPT);
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "tmp files left behind: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_cached_drops_file_and_stale_tmp() {
+        let dir = temp_dir("remove");
+        let info = info_for(b"hello");
+        let path = local_path(&dir, &info);
+        write_atomic(&path, b"hello").unwrap();
+        let stale = dir.join("t.task.tmp.1.2");
+        fs::write(&stale, b"partial").unwrap();
+        assert!(remove_cached(&dir, &info).unwrap());
+        assert!(!path.exists());
+        assert!(!stale.exists());
+        assert!(!remove_cached(&dir, &info).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_local_reports_missing_and_corrupt() {
+        let dir = temp_dir("resolve");
+        let info = info_for(b"hello");
+        assert_eq!(resolve_local(&dir, &info).unwrap_err().code, MODEL_MISSING);
+        write_atomic(&local_path(&dir, &info), b"nope").unwrap();
+        assert_eq!(resolve_local(&dir, &info).unwrap_err().code, MODEL_CORRUPT);
         let _ = fs::remove_dir_all(&dir);
     }
 

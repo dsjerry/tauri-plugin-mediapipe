@@ -13,7 +13,8 @@
 //!     .unwrap();
 //! ```
 //!
-//! Permissions: `mediapipe:default` grants the local-only commands; add
+//! Permissions: `mediapipe:default` grants the local-only commands (init,
+//! cache lookup/read, listing and removing cached models); add
 //! `mediapipe:allow-download` to let `download_model` reach the network.
 
 mod commands;
@@ -37,6 +38,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::ensure_model,
             commands::download_model,
             commands::read_model,
+            commands::list_models,
+            commands::remove_model,
         ])
         .setup(|app, _| {
             app.manage(commands::ModelState::default());

@@ -42,7 +42,18 @@ jobs:
           cache-dependency-path: |
             guest-js/package-lock.json
             examples/hand-demo/package-lock.json
-      - run: npm ci && npm run build
+      - run: npm ci && npm test
+        working-directory: guest-js
+      - name: Verify both WASM builds are shipped
+        run: |
+          test -f dist/wasm/vision_wasm_internal.wasm
+          test -f dist/wasm/vision_wasm_nosimd_internal.wasm
+        working-directory: guest-js
+      - name: Verify the npm tarball contains the WASM runtime
+        run: |
+          npm pack --dry-run 2>&1 | tee /tmp/mediapipe-pack.txt
+          grep -q "vision_wasm_internal.wasm" /tmp/mediapipe-pack.txt
+          grep -q "vision_wasm_nosimd_internal.wasm" /tmp/mediapipe-pack.txt
         working-directory: guest-js
       - run: npm ci && npx tsc --noEmit && npx vite build
         working-directory: examples/hand-demo

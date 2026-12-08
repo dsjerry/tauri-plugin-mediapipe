@@ -20,12 +20,34 @@ interface Handle<K extends ModelName> {
 
 const streams = new Map<string, Handle<ModelName>>();
 
+/** A paused/not-yet-ready video must not be fed to `detectForVideo` again. */
+export function videoHasNewFrame(readyState: number, currentTime: number, last: number): boolean {
+  return readyState >= 2 && currentTime !== last;
+}
+
+/** MediaPipe requires strictly increasing timestamps; wall clock + 1 does that. */
+export function nextTimestamp(now: number, last: number): number {
+  return Math.max(now, last + 1);
+}
+
 function hasNewFrame(source: FrameSource, last: number): boolean {
   if (source instanceof HTMLVideoElement) {
-    if (source.readyState < 2) return false;
-    return source.currentTime !== last;
+    return videoHasNewFrame(source.readyState, source.currentTime, last);
   }
   return true;
+}
+
+function fail(taskId: string, h: Handle<ModelName>, e: unknown): void {
+  const err = toMediaPipeError(e);
+  h.running = false;
+  if (h.raf !== null) cancelAnimationFrame(h.raf);
+  h.raf = null;
+  streams.delete(taskId);
+  try {
+    h.onError?.(err);
+  } catch {
+    /* an error handler must not throw back into the RAF loop */
+  }
 }
 
 function tick(taskId: string): void {
@@ -35,19 +57,20 @@ function tick(taskId: string): void {
   if (!hasNewFrame(h.source, h.lastMediaTime)) return;
   if (h.source instanceof HTMLVideoElement) h.lastMediaTime = h.source.currentTime;
 
-  // MediaPipe requires strictly increasing timestamps; wall clock + 1 does that.
-  const ts = Math.max(performance.now(), h.lastTs + 1);
+  const ts = nextTimestamp(performance.now(), h.lastTs);
+  let result: ResultFor<ModelName>;
   try {
-    const r = detectVideo(h.entry, h.source, ts);
-    h.lastTs = ts;
-    h.frames++;
-    h.onResult(r);
+    result = detectVideo(h.entry, h.source, ts);
   } catch (e) {
-    const err = toMediaPipeError(e);
-    h.running = false;
-    if (h.raf !== null) cancelAnimationFrame(h.raf);
-    streams.delete(taskId);
-    h.onError?.(err);
+    fail(taskId, h, e);
+    return;
+  }
+  h.lastTs = ts;
+  h.frames++;
+  try {
+    h.onResult(result);
+  } catch (e) {
+    fail(taskId, h, new MediaPipeError(ErrorCodes.UNKNOWN, `onResult callback threw: ${String(e)}`));
   }
 }
 
@@ -57,10 +80,18 @@ export function start<K extends ModelName>(
   onResult: (r: ResultFor<K>) => void,
   opts: StartStreamOptions = {},
 ): Promise<void> {
-  const entry = getEntry(taskId);
+  let entry: Entry;
+  try {
+    entry = getEntry(taskId);
+  } catch (e) {
+    return Promise.reject(toMediaPipeError(e));
+  }
+  if (entry.closed) {
+    return Promise.reject(new MediaPipeError(ErrorCodes.TASK_CLOSED, `task ${taskId} was closed`));
+  }
   if (streams.has(taskId)) {
     return Promise.reject(
-      new MediaPipeError(ErrorCodes.STREAM_NOT_RUNNING, `task ${taskId} already has a stream; call stopStream first`),
+      new MediaPipeError(ErrorCodes.STREAM_RUNNING, `task ${taskId} already has a stream; call stopStream first`),
     );
   }
   const handle: Handle<K> = {
@@ -76,7 +107,9 @@ export function start<K extends ModelName>(
   };
   streams.set(taskId, handle as Handle<ModelName>);
   return prepareStream(entry).then(
-    () => tick(taskId),
+    () => {
+      if (handle.running) tick(taskId);
+    },
     (e) => {
       streams.delete(taskId);
       throw toMediaPipeError(e);
@@ -90,6 +123,7 @@ export function stop(taskId: string): boolean {
   if (!h) return false;
   h.running = false;
   if (h.raf !== null) cancelAnimationFrame(h.raf);
+  h.raf = null;
   streams.delete(taskId);
   return true;
 }

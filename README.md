@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **Status: pre-alpha.** Published as `0.1.0-alpha.3` on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe). Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. Windows and Linux are **not yet tested**. Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
+> **Status: pre-alpha.** This tree targets `0.1.0-alpha.4` (the last published build is `0.1.0-alpha.3` on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe)). Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. Windows and Linux are **not yet tested**. Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
 
 ## Why
 
@@ -26,7 +26,7 @@ This plugin packages that glue so the app side stays a few lines of TypeScript.
 |---|---|
 | `hand_landmarker`, `gesture_recognizer` | Training or custom model conversion |
 | Static image and video-stream modes | AI Edge LLM inference |
-| Model download + SHA256 verification + local-first cache | A non-Tauri web build (use official `@mediapipe/tasks-vision`) |
+| Model download + SHA256 verification + local-first cache; inspect/remove cached models | A non-Tauri web build (use official `@mediapipe/tasks-vision`) |
 | macOS / Windows / Linux | Camera capture — see [Camera](#camera) |
 
 ## API
@@ -95,7 +95,7 @@ And in `src-tauri/capabilities/default.json`:
 }
 ```
 
-`mediapipe:default` grants everything that stays on disk (init, local model lookup, reading cached models). `allow-download` is the only permission that lets the plugin touch the network — remove it and the app is fully offline. Task creation, inference and streams run inside the WebView and need no permission.
+`mediapipe:default` grants everything that stays on disk (init, local model lookup, reading, listing and removing cached models). `allow-download` is the only permission that lets the plugin touch the network — remove it and the app is fully offline. Task creation, inference and streams run inside the WebView and need no permission.
 
 ### 2. Static image — 21 landmarks from a picture
 
@@ -105,7 +105,13 @@ import { init, ensureModel, createTask, processFrame, closeTask } from "tauri-pl
 await init();                                   // once, before anything else
 await ensureModel("hand_landmarker");           // local copy first; downloads only if allowed
 
-const task = await createTask("hand_landmarker", { numHands: 2, delegate: "GPU" });
+const task = await createTask("hand_landmarker", {
+  numHands: 2,
+  delegate: "GPU",
+  minHandDetectionConfidence: 0.5,   // optional MediaPipe thresholds
+  minHandPresenceConfidence: 0.5,
+  minTrackingConfidence: 0.5,
+});
 // GPU → CPU fallback is automatic; `task.delegate` tells you what you got.
 // First creation compiles shaders (several seconds cold, ~150 ms afterwards).
 
@@ -149,6 +155,27 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // e.g
 
 Several tasks (hand + gesture, or two of the same kind) can live at once; `dispose()` closes all of them on exit.
 
+### 5. Model cache — inspect, force-download, remove
+
+```ts
+import { init, listModels, downloadModel, removeModel, ensureModel } from "tauri-plugin-mediapipe";
+
+const info = await init();
+console.log(info.modelsDir, info.cached);          // absolute cache dir + verified model names
+
+const models = await listModels();                 // manifest + cache state
+// [{ name, file, sha256, expectedSize, cached, actualSize, path, error }, …]
+
+await removeModel("gesture_recognizer");           // disk only; useful after MP_MODEL_CORRUPT
+await ensureModel("gesture_recognizer");           // downloads it again if allowed
+
+await downloadModel("hand_landmarker", {
+  onProgress: ({ received, total }) => console.log(received, total),
+});                                                // force re-download (needs allow-download)
+```
+
+`ensureModel` self-heals a corrupt cache: when downloads are allowed it removes the bad file and fetches it again instead of failing. `listModels().error` distinguishes `MP_MODEL_MISSING` from `MP_MODEL_CORRUPT`.
+
 ### Errors
 
 Every rejection carries a stable code with the `MP_` prefix, so you can branch on it without parsing messages:
@@ -156,13 +183,19 @@ Every rejection carries a stable code with the `MP_` prefix, so you can branch o
 | Code | Meaning |
 |---|---|
 | `MP_NOT_INITIALIZED` | `init()` was not called |
+| `MP_INIT_FAILED` | `init()` could not reach the Rust half or resolve the WASM runtime; safe to retry |
+| `MP_PERMISSION_DENIED` | A Tauri capability/permission rejected the command |
 | `MP_MODEL_MISSING` | Model not cached and download was not requested |
 | `MP_DOWNLOAD_NOT_ALLOWED` | Model not cached and the `allow-download` permission is missing |
 | `MP_MODEL_DOWNLOAD_FAILED` | Every source failed (repo release, then official bucket) |
-| `MP_MODEL_CORRUPT` | SHA256 mismatch — delete the cached file and call `ensureModel` again |
+| `MP_MODEL_CORRUPT` | Size or SHA256 mismatch — `ensureModel` re-downloads when allowed, or remove the file yourself |
 | `MP_UNKNOWN_MODEL` | Not one of `hand_landmarker` / `gesture_recognizer` |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
+| `MP_STREAM_RUNNING` | `processFrame` while that task is streaming, or a second stream for the same task |
+| `MP_STREAM_NOT_RUNNING` | Internal VIDEO-mode mismatch (not a stream pause) |
+| `MP_INVALID_ARGUMENT` | `numHands`, `delegate` or a confidence threshold is out of range |
 | `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed to start |
+| `MP_IO` / `MP_UNKNOWN` | Filesystem failure / anything not normalized above |
 
 All rejections are `MediaPipeError` instances with `.code`; `toMediaPipeError(e)` normalizes anything else.
 
@@ -172,7 +205,9 @@ All rejections are `MediaPipeError` instances with `.code`; `toMediaPipeError(e)
 |---|---|---|
 | macOS | WKWebView | **Verified** — 17–20 ms per 640×480 static frame, 65 fps stream, Apple Silicon |
 | Windows | WebView2 (Chromium) | Not yet tested (expected to be the easiest platform) |
-| Linux | WebKitGTK | Not yet tested; GPU delegate may be unavailable → automatic CPU fallback |
+| Linux | WebKitGTK | Not yet tested; the package ships both SIMD and no-SIMD WASM builds, so a WebView without WebAssembly SIMD still starts (GPU may fall back to CPU) |
+
+The npm package contains both `vision_wasm_internal.*` and `vision_wasm_nosimd_internal.*`; `init()` probes WebAssembly SIMD and points MediaPipe at the matching build. Pass `{ wasmBasePath }` if you serve the runtime from your own CDN instead of the copy inside the package.
 
 ## Camera
 
@@ -205,15 +240,17 @@ On the JS side, turn each frame into an `ImageBitmap` and call `processFrame`, o
 - Inference runs **entirely on-device**. No frame ever leaves the machine.
 - The only network access is the optional model download, guarded by `allow-download`. Remove that permission and the app is fully offline.
 - To ship a fully offline app: bundle the `.task` files yourself and point `ensureModel` at them; the plugin verifies SHA256 either way.
+- `removeModel()` deletes only the cached model file; it never touches frames or logs.
 
 ## Development
 
 ```bash
 cargo test                                   # Rust half
-cd guest-js && npm install && npm run build  # JS half → dist/ (+ wasm runtime copied in)
+cd guest-js && npm install && npm test       # build + unit tests (WASM copy included)
 cd examples/hand-demo && npm install
 npm run tauri dev                            # interactive demo: image → stream → gesture
 MP_PROBE=1 npm run tauri dev                 # automated acceptance run; ends with PROBE_RESULT PASS/FAIL
+MP_PROBE=1 MP_PROBE_MODELS=1 npm run tauri dev  # also delete+re-download a model (needs network)
 ```
 
 The example links both halves from the repo (`path` / `file:`), so nothing needs publishing first. Decision records live in [`docs/`](./docs); the engine-path probes behind them in [`spike/`](./spike/README.md).
