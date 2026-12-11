@@ -4,7 +4,7 @@
 
 [English](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) | [简体中文](https://www.npmjs.com/package/tauri-plugin-mediapipe)
 
-> **状态：pre-alpha（`0.1.0-alpha.1`）。** 已在 macOS（Apple Silicon，WKWebView）端到端验证：单手 21 个关键点、单张静态帧 17–20 ms、视频流约 65 fps。**Windows 与 Linux 尚未实测**。
+> **状态：pre-alpha（`0.1.0-alpha.4`）。** 已在 macOS（Apple Silicon，WKWebView）端到端验证：单手 21 个关键点、单张静态帧 17–20 ms、视频流约 65 fps。**Windows 与 Linux 尚未实测**。
 
 这个 npm 包是插件的**JS 半边**。Tauri v2 插件永远是成对发布的，所以还需要同名的 Rust crate：
 
@@ -118,13 +118,36 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // "Op
 
 可以同时存在多个任务（手部 + 手势，或同种两个）；`dispose()` 会在退出时全部关闭。
 
+### 模型缓存 —— 查看、强制下载、删除
+
+```ts
+import { init, listModels, downloadModel, removeModel, ensureModel } from "tauri-plugin-mediapipe";
+
+const info = await init();
+console.log(info.modelsDir, info.cached);        // 缓存目录 + 已校验的模型名
+
+const models = await listModels();               // 清单 + 缓存状态
+// [{ name, file, sha256, expectedSize, cached, actualSize, path, error }, …]
+
+await removeModel("gesture_recognizer");         // 只动磁盘
+await ensureModel("gesture_recognizer");         // 获准时会重新下载
+
+await downloadModel("hand_landmarker", {
+  onProgress: ({ received, total }) => console.log(received, total),
+});                                              // 强制重新下载
+```
+
+`ensureModel` 在允许下载时会自动修复损坏缓存；`listModels().error` 可区分 `MP_MODEL_MISSING` 与 `MP_MODEL_CORRUPT`。
+
 ## API
 
 | 导出 | 作用 |
 |---|---|
-| `init(options?)` | 启动引擎；`warmup`（默认 `true`）在初始化阶段就编译好 shader |
-| `ensureModel(name)` | 确保模型已缓存，获准时可顺带下载 |
-| `downloadModel(name)` | 强制下载；通过 `mediapipe://model-progress` 事件上报进度 |
+| `init(options?)` | 启动引擎并定位 WASM 运行时；失败后可重试 |
+| `ensureModel(name, opts?)` | 确保模型已缓存，获准时可顺带下载；损坏缓存会自愈 |
+| `downloadModel(name, opts?)` | 强制下载；通过 `mediapipe://model-progress` 事件上报进度 |
+| `listModels()` | 返回清单 + 每个模型的缓存状态（只读磁盘） |
+| `removeModel(name)` | 删除已缓存的模型文件（只动磁盘） |
 | `createTask(kind, options?)` | 创建 `hand_landmarker` / `gesture_recognizer` 任务 |
 | `processFrame(task, source)` | 单帧推理，source 支持 `ImageBitmap` / `HTMLVideoElement` / `HTMLCanvasElement` |
 | `startStream(task, source, cb)` | 按动画帧推理最新可用的一帧 |
@@ -132,7 +155,9 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // "Op
 | `closeTask(task)` | 释放 WASM 图 |
 | `dispose()` | 关闭所有任务并释放引擎 |
 
-类型：`HandLandmarkerResult`、`GestureRecognizerResult`、`Task<K>`、`MediaPipeError`、`ErrorCodes`。
+`createTask` 选项：`numHands`、`delegate`、`minHandDetectionConfidence`、`minHandPresenceConfidence`、`minTrackingConfidence`、`warmup`（默认 `true`）、`cacheModelBytes`（默认 `true`）。
+
+类型：`HandResult`、`GestureResult`、`Task<K>`、`ModelEntry`、`InitInfo`、`MediaPipeError`、`ErrorCodes`。
 
 ## 错误码
 
@@ -141,12 +166,16 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // "Op
 | 错误码 | 含义 |
 |---|---|
 | `MP_NOT_INITIALIZED` | 没有调用 `init()` |
+| `MP_INIT_FAILED` | `init()` 连不上 Rust 侧或解析不到 WASM；可安全重试 |
+| `MP_PERMISSION_DENIED` | 被 Tauri capability / 权限拒绝 |
 | `MP_MODEL_MISSING` | 模型未缓存且未请求下载 |
 | `MP_DOWNLOAD_NOT_ALLOWED` | 模型未缓存且缺少 `allow-download` 权限 |
 | `MP_MODEL_DOWNLOAD_FAILED` | 两个来源都失败 |
-| `MP_MODEL_CORRUPT` | SHA256 不匹配 —— 删掉缓存文件后重试 `ensureModel` |
+| `MP_MODEL_CORRUPT` | 大小或 SHA256 不匹配 —— 允许下载时 `ensureModel` 会自动重下 |
 | `MP_UNKNOWN_MODEL` | 不是 `hand_landmarker` / `gesture_recognizer` |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | id 不存在 / 任务已关闭 |
+| `MP_STREAM_RUNNING` | 任务正在流式处理时调用 `processFrame`，或同一任务重复开流 |
+| `MP_INVALID_ARGUMENT` | `numHands`、`delegate` 或置信度阈值超范围 |
 | `MP_ENGINE_INIT_FAILED` | GPU **与** CPU 两种 delegate 都启动失败 |
 
 ## 平台支持
@@ -155,12 +184,13 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // "Op
 |---|---|---|
 | macOS | WKWebView | 已验证 —— 640×480 单帧 17–20 ms，视频流 65 fps |
 | Windows | WebView2 | 尚未实测 |
-| Linux | WebKitGTK | 尚未实测；GPU delegate 可能不可用 → 自动回退 CPU |
+| Linux | WebKitGTK | 尚未实测；同时内置 SIMD 与 no-SIMD 两套 WASM，老 WebView 也能启动（GPU 可能回退 CPU） |
 
 ## 说明
 
 - **只做推理。** 开摄像头是应用自己的事 —— `getUserMedia` 在 WKWebView 里不可靠；推荐在 Rust 侧用 `nokhwa` 采集，再把帧喂给 `processFrame` 或 `<canvas>`。
 - **隐私。** 没有任何一帧离开本机；唯一的联网行为是可选的模型下载。
+- **WASM 运行时。** `init()` 会探测 WebAssembly SIMD，选用 `vision_wasm_internal.*` 或 `vision_wasm_nosimd_internal.*`；两套都在包里。想自己托管时传 `{ wasmBasePath }`。
 
 完整文档、架构决策（ADR-0001：WASM in WebView）、摄像头方案与基准数据：**[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [English docs](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.md)
 

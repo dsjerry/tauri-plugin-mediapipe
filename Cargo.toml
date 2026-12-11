@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-mediapipe"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 description = "MediaPipe hand landmarks & gesture recognition for Tauri v2"
 edition = "2021"
 rust-version = "1.77"
@@ -15,9 +15,16 @@ exclude = ["examples/", "spike/", "guest-js/", "permissions/schemas/"]
 [dependencies]
 tauri = { version = "2" }
 serde = { version = "1", features = ["derive"] }
-thiserror = "2"
 sha2 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 
 [build-dependencies]
 tauri-plugin = { version = "2", features = ["build"] }
+
+[target.'cfg(windows)'.dependencies]
+# `FILE_BASIC_INFO.ChangeTime` — the Windows change time, which (like the Unix
+# `ctime`) is maintained by the kernel and cannot be set by userspace.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+serde_json = "1"

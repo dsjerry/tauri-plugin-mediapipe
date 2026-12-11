@@ -4,7 +4,7 @@
 
 [English](https://www.npmjs.com/package/tauri-plugin-mediapipe) | [简体中文](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 
-> **Status: pre-alpha (`0.1.0-alpha.1`).** Verified end to end on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, ~65 fps on a video stream. Windows and Linux are **not yet tested**.
+> **Status: pre-alpha (`0.1.0-alpha.4`).** Verified end to end on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, ~65 fps on a video stream. Windows and Linux are **not yet tested**.
 
 This npm package is the **JavaScript half** of the plugin. Tauri v2 plugins always ship as a pair, so you also need the Rust crate of the same name:
 
@@ -118,13 +118,36 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // "Op
 
 Several tasks may live at once (hand + gesture, or two of a kind). `dispose()` closes all of them at shutdown.
 
+### Model cache → inspect, force-download, remove
+
+```ts
+import { init, listModels, downloadModel, removeModel, ensureModel } from "tauri-plugin-mediapipe";
+
+const info = await init();
+console.log(info.modelsDir, info.cached);        // cache dir + verified model names
+
+const models = await listModels();               // manifest + cache state
+// [{ name, file, sha256, expectedSize, cached, actualSize, path, error }, …]
+
+await removeModel("gesture_recognizer");         // disk only
+await ensureModel("gesture_recognizer");         // downloads again if permitted
+
+await downloadModel("hand_landmarker", {
+  onProgress: ({ received, total }) => console.log(received, total),
+});                                              // force re-download
+```
+
+`ensureModel` self-heals a corrupt cache when downloads are allowed. `listModels().error` tells `MP_MODEL_MISSING` from `MP_MODEL_CORRUPT`.
+
 ## API
 
 | Export | Purpose |
 |---|---|
-| `init(options?)` | Boot the engine; `warmup` (default `true`) compiles shaders up front |
-| `ensureModel(name)` | Ensure a model is cached locally, downloading if permitted |
-| `downloadModel(name)` | Force a download; emits `mediapipe://model-progress` events |
+| `init(options?)` | Boot the engine and resolve the WASM runtime; retryable on failure |
+| `ensureModel(name, opts?)` | Ensure a model is cached, downloading if permitted; self-heals a corrupt cache |
+| `downloadModel(name, opts?)` | Force a download; emits `mediapipe://model-progress` events |
+| `listModels()` | Manifest + cache status for every known model (disk only) |
+| `removeModel(name)` | Delete a cached model file (disk only) |
 | `createTask(kind, options?)` | Create a `hand_landmarker` / `gesture_recognizer` task |
 | `processFrame(task, source)` | Single-frame inference on an `ImageBitmap` / `HTMLVideoElement` / `HTMLCanvasElement` |
 | `startStream(task, source, cb)` | Per-frame inference on the latest available frame |
@@ -132,7 +155,9 @@ Several tasks may live at once (hand + gesture, or two of a kind). `dispose()` c
 | `closeTask(task)` | Free the WASM graph |
 | `dispose()` | Close every task and release the engine |
 
-Types: `HandLandmarkerResult`, `GestureRecognizerResult`, `Task<K>`, `MediaPipeError`, `ErrorCodes`.
+`createTask` options: `numHands`, `delegate`, `minHandDetectionConfidence`, `minHandPresenceConfidence`, `minTrackingConfidence`, `warmup` (default `true`), `cacheModelBytes` (default `true`).
+
+Types: `HandResult`, `GestureResult`, `Task<K>`, `ModelEntry`, `InitInfo`, `MediaPipeError`, `ErrorCodes`.
 
 ## Errors
 
@@ -141,12 +166,16 @@ Every rejection is a `MediaPipeError` with a stable `MP_`-prefixed `code`, so br
 | Code | Meaning |
 |---|---|
 | `MP_NOT_INITIALIZED` | `init()` was not called |
+| `MP_INIT_FAILED` | `init()` could not reach the Rust half or resolve the WASM runtime; retry is safe |
+| `MP_PERMISSION_DENIED` | A Tauri capability/permission rejected the command |
 | `MP_MODEL_MISSING` | Model not cached and no download requested |
 | `MP_DOWNLOAD_NOT_ALLOWED` | Model not cached and `allow-download` is missing |
 | `MP_MODEL_DOWNLOAD_FAILED` | Both sources failed |
-| `MP_MODEL_CORRUPT` | SHA256 mismatch — delete the cached file, retry `ensureModel` |
+| `MP_MODEL_CORRUPT` | Size or SHA256 mismatch — `ensureModel` re-downloads when allowed |
 | `MP_UNKNOWN_MODEL` | Not `hand_landmarker` / `gesture_recognizer` |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
+| `MP_STREAM_RUNNING` | `processFrame` while streaming, or a second stream for the same task |
+| `MP_INVALID_ARGUMENT` | `numHands`, `delegate` or a confidence threshold is out of range |
 | `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed |
 
 ## Platform support
@@ -155,12 +184,13 @@ Every rejection is a `MediaPipeError` with a stable `MP_`-prefixed `code`, so br
 |---|---|---|
 | macOS | WKWebView | Verified — 17–20 ms per 640×480 frame, 65 fps stream |
 | Windows | WebView2 | Not yet tested |
-| Linux | WebKitGTK | Not yet tested; GPU delegate may be unavailable → CPU fallback |
+| Linux | WebKitGTK | Not yet tested; SIMD and no-SIMD WASM builds are both shipped, so older WebViews still start (GPU may fall back to CPU) |
 
 ## Notes
 
 - **Inference only.** Camera capture is your app's job — `getUserMedia` is unreliable in WKWebView; capture in Rust (`nokhwa`) and feed frames into `processFrame` or a `<canvas>`.
 - **Privacy.** No frame ever leaves the machine. The only network access is the optional model download.
+- **WASM runtime.** `init()` probes WebAssembly SIMD and picks `vision_wasm_internal.*` or `vision_wasm_nosimd_internal.*`; both ship in the package. Use `{ wasmBasePath }` to serve them yourself.
 
 Full documentation, architecture (ADR-0001: WASM in WebView), camera recipes and benchmarks: **[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [中文文档](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md)
 

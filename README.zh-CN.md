@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **当前状态：pre-alpha。** 已作为 `0.1.0-alpha.3` 发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) 与 [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe)。已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。Windows 与 Linux **尚未测试**。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
+> **当前状态：pre-alpha。** 本分支目标版本为 `0.1.0-alpha.4`（最近一次发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) 与 [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe) 的是 `0.1.0-alpha.3`）。已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。Windows 与 Linux **尚未测试**。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
 
 ## 为什么做这个
 
@@ -26,7 +26,7 @@
 |---|---|
 | `hand_landmarker`、`gesture_recognizer` | 训练、自定义模型转换 |
 | 静态图 + 视频流两种模式 | AI Edge LLM 推理 |
-| 模型下载 + SHA256 校验 + 本地优先缓存 | 非 Tauri 的 Web 版本（请直接用官方 `@mediapipe/tasks-vision`） |
+| 模型下载 + SHA256 校验 + 本地优先缓存；查看 / 删除缓存 | 非 Tauri 的 Web 版本（请直接用官方 `@mediapipe/tasks-vision`） |
 | macOS / Windows / Linux | 摄像头采集 —— 见[摄像头](#摄像头) |
 
 ## API
@@ -60,6 +60,8 @@ export default defineConfig({ optimizeDeps: { exclude: ["tauri-plugin-mediapipe"
 
 每个文件落盘前都会比对固定的 SHA256；不匹配则返回 `MP_MODEL_CORRUPT`，且不写入缓存。
 
+校验结果按**进程内缓存**：只要文件状态未变（大小、修改时间、inode / 变更时间），每次运行最多只会哈希一次，因此重复调用 `ensureModel` / `createTask` 不会反复哈希 8 MB。该缓存不落盘，因此冷启动时每个已缓存模型仍会校验一次（每个 8 MB 模型约 4 ms）—— 摘要校验在每次进程启动时依旧会执行。
+
 | 模型 | 大小 | SHA256 |
 |---|---|---|
 | `hand_landmarker` | 7.8 MB | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
@@ -88,7 +90,7 @@ fn main() {
 }
 ```
 
-`mediapipe:default` 包含所有不离开本机的操作（init、本地模型查找、读取缓存模型）。`allow-download` 是唯一允许联网的权限 —— 去掉它，应用就是完全离线的。任务创建、推理和流式处理都在 WebView 内完成，不需要任何权限。
+`mediapipe:default` 包含所有不离开本机的操作（init、本地模型查找、读取 / 列出 / 删除缓存模型）。`allow-download` 是唯一允许联网的权限 —— 去掉它，应用就是完全离线的。任务创建、推理和流式处理都在 WebView 内完成，不需要任何权限。
 
 ### 2. 静态图 —— 从一张图片拿到 21 个关键点
 
@@ -98,7 +100,13 @@ import { init, ensureModel, createTask, processFrame, closeTask } from "tauri-pl
 await init();                                   // 最先调用一次
 await ensureModel("hand_landmarker");           // 本地有就用本地；没有且允许联网才下载
 
-const task = await createTask("hand_landmarker", { numHands: 2, delegate: "GPU" });
+const task = await createTask("hand_landmarker", {
+  numHands: 2,
+  delegate: "GPU",
+  minHandDetectionConfidence: 0.5,   // 可选：MediaPipe 检测阈值
+  minHandPresenceConfidence: 0.5,
+  minTrackingConfidence: 0.5,
+});
 // GPU → CPU 自动回退；task.delegate 告诉你实际用的是哪个。
 // 首次创建要编译 shader（冷启动数秒，之后约 150ms）。
 
@@ -142,6 +150,27 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // 例
 
 多个任务（手部 + 手势，或同种多个）可以同时存在；退出时调用 `dispose()` 一次全部关闭。
 
+### 5. 模型缓存 —— 查看、强制下载、删除
+
+```ts
+import { init, listModels, downloadModel, removeModel, ensureModel } from "tauri-plugin-mediapipe";
+
+const info = await init();
+console.log(info.modelsDir, info.cached);          // 缓存目录绝对路径 + 已校验的模型名
+
+const models = await listModels();                 // 清单 + 缓存状态
+// [{ name, file, sha256, expectedSize, cached, actualSize, path, error }, …]
+
+await removeModel("gesture_recognizer");           // 只动磁盘；MP_MODEL_CORRUPT 后可用
+await ensureModel("gesture_recognizer");           // 允许联网时会重新下载
+
+await downloadModel("hand_landmarker", {
+  onProgress: ({ received, total }) => console.log(received, total),
+});                                                // 强制重新下载（需要 allow-download）
+```
+
+`ensureModel` 会自动修复损坏的缓存：允许下载时会先删掉坏文件再重新拉取，而不是直接失败。`listModels().error` 可以区分 `MP_MODEL_MISSING` 与 `MP_MODEL_CORRUPT`。
+
 ### 错误码
 
 每个失败都带一个固定的 `MP_` 前缀错误码，可以直接按码分支，不用解析报错文本：
@@ -149,13 +178,19 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // 例
 | 错误码 | 含义 |
 |---|---|
 | `MP_NOT_INITIALIZED` | 还没调用 `init()` |
+| `MP_INIT_FAILED` | `init()` 连不上 Rust 侧或解析不到 WASM 运行时；可以重试 |
+| `MP_PERMISSION_DENIED` | 被 Tauri capability / 权限拒绝 |
 | `MP_MODEL_MISSING` | 本地没有模型，且没有请求下载 |
 | `MP_DOWNLOAD_NOT_ALLOWED` | 本地没有模型，且缺少 `allow-download` 权限 |
 | `MP_MODEL_DOWNLOAD_FAILED` | 所有来源都失败（仓库 release、官方桶） |
-| `MP_MODEL_CORRUPT` | SHA256 不匹配 —— 删掉缓存后重新 `ensureModel` |
+| `MP_MODEL_CORRUPT` | 大小或 SHA256 不匹配 —— 允许下载时 `ensureModel` 会自动重下，或手动删除 |
 | `MP_UNKNOWN_MODEL` | 不是 `hand_landmarker` / `gesture_recognizer` 之一 |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | id 不存在 / 任务已关闭 |
+| `MP_STREAM_RUNNING` | 任务正在流式处理时调用 `processFrame`，或同一任务重复开流 |
+| `MP_STREAM_NOT_RUNNING` | 内部 VIDEO 模式不匹配（不是“流已暂停”） |
+| `MP_INVALID_ARGUMENT` | `numHands`、`delegate` 或置信度阈值超出范围 |
 | `MP_ENGINE_INIT_FAILED` | GPU 和 CPU 两种 delegate 都启动失败 |
+| `MP_IO` / `MP_UNKNOWN` | 文件系统错误 / 上面没归一化的其他错误 |
 
 所有失败都是带 `.code` 的 `MediaPipeError`；`toMediaPipeError(e)` 可以把其他异常归一化成它。
 
@@ -165,7 +200,9 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // 例
 |---|---|---|
 | macOS | WKWebView | **已验证** —— 640×480 静态帧 17–20ms，视频流 65fps，Apple Silicon |
 | Windows | WebView2（Chromium） | 尚未测试（预期是最省事的平台） |
-| Linux | WebKitGTK | 尚未测试；GPU delegate 可能不可用 → 自动回退 CPU |
+| Linux | WebKitGTK | 尚未测试；npm 包同时带 SIMD 与 no-SIMD 两套 WASM，不支持 WebAssembly SIMD 的 WebView 也能启动（GPU 可能回退 CPU） |
+
+npm 包里同时包含 `vision_wasm_internal.*` 与 `vision_wasm_nosimd_internal.*`；`init()` 会探测 WebAssembly SIMD 并选用匹配的一版。如果你把运行时放到自己的 CDN，可以用 `{ wasmBasePath }` 指过去。
 
 ## 摄像头
 
@@ -198,15 +235,17 @@ JS 侧把每一帧转成 `ImageBitmap` 调 `processFrame`，或者把帧画进 `
 - 推理**全部在本地**完成，任何一帧都不会离开这台机器。
 - 唯一的联网行为是可选的模型下载，由 `allow-download` 控制。去掉这条权限，应用就是完全离线的。
 - 想发布完全离线的应用：自己把 `.task` 文件打包进去，让 `ensureModel` 指向它们即可；插件两种情况都会做 SHA256 校验。
+- `removeModel()` 只删除缓存模型文件，不碰帧数据或日志。
 
 ## 开发
 
 ```bash
 cargo test                                   # Rust 半边
-cd guest-js && npm install && npm run build  # JS 半边 → dist/（同时复制 wasm 运行时）
+cd guest-js && npm install && npm test       # 构建 + 单元测试（含 wasm 复制）
 cd examples/hand-demo && npm install
 npm run tauri dev                            # 交互式 demo：静态图 → 视频流 → 手势
 MP_PROBE=1 npm run tauri dev                 # 自动化验收，最后输出 PROBE_RESULT PASS/FAIL
+MP_PROBE=1 MP_PROBE_MODELS=1 npm run tauri dev  # 额外验证删除 + 重新下载（需要联网）
 ```
 
 示例通过 `path` / `file:` 直接引用仓库里的两个半边，不需要先发布。决策记录在 [`docs/`](./docs)，支撑决策的探针代码在 [`spike/`](./spike/README.md)。

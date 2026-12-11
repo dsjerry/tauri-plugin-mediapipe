@@ -4,4 +4,6 @@ permissions = [
     "allow-init",
     "allow-ensure-model",
     "allow-read-model",
+    "allow-list-models",
+    "allow-remove-model",
 ]

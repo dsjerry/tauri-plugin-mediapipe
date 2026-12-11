@@ -1,0 +1,40 @@
+name: CI (macOS, manual)
+
+# macOS arm64 runners are capacity-constrained for this repository: a job that
+# cannot get one is cancelled after ~15 minutes with "The job was not acquired
+# by Runner of type hosted even after multiple attempts". The automatic CI
+# therefore gates on Linux + Windows, and this workflow runs the macOS checks
+# on demand (Actions → CI (macOS, manual) → Run workflow).
+on:
+  workflow_dispatch:
+    inputs:
+      example:
+        description: "Also cargo check the example app"
+        type: boolean
+        default: true
+
+jobs:
+  rust:
+    name: Rust crate (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  example:
+    name: Example app cargo check (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/hand-demo/src-tauri
+      - run: cargo check
+        working-directory: examples/hand-demo/src-tauri

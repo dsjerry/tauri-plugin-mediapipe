@@ -11,7 +11,14 @@ function probeSink() {
     // Flags the page so main.ts starts the acceptance run without a query string
     // (the window opens the bare devUrl, so `?probe=1` cannot be passed through tauri.conf.json).
     transformIndexHtml() {
-      return [{ tag: "script", children: "window.__MP_PROBE = true;", injectTo: "head-prepend" as const }];
+      const models = process.env.MP_PROBE_MODELS === "1";
+      return [
+        {
+          tag: "script",
+          children: `window.__MP_PROBE = true; window.__MP_PROBE_MODELS = ${models};`,
+          injectTo: "head-prepend" as const,
+        },
+      ];
     },
     configureServer(server: any) {
       server.middlewares.use("/__report", (req: any, res: any) => {

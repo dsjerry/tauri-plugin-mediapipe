@@ -1,4 +1,9 @@
-use std::{fs, path::PathBuf, sync::Mutex};
+use std::{
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
@@ -12,31 +17,61 @@ pub struct ModelState {
     models_dir: Mutex<Option<PathBuf>>,
 }
 
+/// One entry of the model manifest plus its current cache state. `error` is the
+/// `MP_*` code explaining why an uncached model is unavailable (`MP_MODEL_MISSING`
+/// or `MP_MODEL_CORRUPT`).
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelEntry {
+    pub name: &'static str,
+    pub file: &'static str,
+    pub sha256: &'static str,
+    pub expected_size: u64,
+    pub cached: bool,
+    pub actual_size: Option<u64>,
+    pub path: String,
+    pub error: Option<&'static str>,
+}
+
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InitPayload {
     /// Crate version, handy for diagnostics.
     pub version: &'static str,
     pub models_dir: String,
     /// Models already present and verified in the cache.
     pub cached: Vec<&'static str>,
+    /// Manifest + cache status for every known model.
+    pub models: Vec<ModelEntry>,
 }
 
 #[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelStatus {
     pub name: &'static str,
-    /// `cached` (already on disk) or `downloaded` (fetched now) or `release`/`official` source.
+    /// `cached` (already on disk) or `downloaded` (fetched now).
     pub status: &'static str,
+    /// `release` or `official` when downloaded; `null` for a cached model.
     pub source: Option<&'static str>,
     pub path: String,
     pub size: u64,
 }
 
 #[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct DownloadProgress {
     pub name: &'static str,
     pub received: u64,
     /// 0 when the server did not send Content-Length.
     pub total: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveResult {
+    pub name: &'static str,
+    pub removed: bool,
+    pub path: String,
 }
 
 pub const PROGRESS_EVENT: &str = "mediapipe://model-progress";
@@ -68,55 +103,121 @@ fn status_for(
     }
 }
 
-/// Creates the cache directory and reports what is already there. Idempotent.
+fn entry_for(info: &'static ModelInfo, dir: &std::path::Path) -> ModelEntry {
+    let path = models::local_path(dir, info);
+    let actual_size = fs::metadata(&path).ok().map(|m| m.len());
+    let (cached, error) = match models::resolve_local(dir, info) {
+        Ok(_) => (true, None),
+        Err(e) => (false, Some(e.code)),
+    };
+    ModelEntry {
+        name: info.name,
+        file: info.file,
+        sha256: info.sha256,
+        expected_size: info.size,
+        cached,
+        actual_size,
+        path: path.display().to_string(),
+        error,
+    }
+}
+
+fn scan_models(dir: &std::path::Path) -> Vec<ModelEntry> {
+    models::MODELS.iter().map(|m| entry_for(m, dir)).collect()
+}
+
+/// Per-model mutual exclusion: concurrent `download_model` calls for the same
+/// model fetch it once; latecomers find the verified file and report `cached`.
+type DownloadLocks = Mutex<HashMap<&'static str, Arc<Mutex<()>>>>;
+
+fn download_lock(name: &'static str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<DownloadLocks> = OnceLock::new();
+    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = locks.lock().unwrap_or_else(|e| e.into_inner());
+    guard.entry(name).or_default().clone()
+}
+
+/// `force` always fetches; otherwise an already verified cache is reused.
+fn needs_download(force: bool, cache_ok: bool) -> bool {
+    force || !cache_ok
+}
+
+/// Creates the cache directory, reports what is already there, and remembers the
+/// directory for later commands. Idempotent.
 #[tauri::command]
-pub fn init<R: Runtime>(app: AppHandle<R>) -> MpResult<InitPayload> {
+pub async fn init<R: Runtime>(app: AppHandle<R>) -> MpResult<InitPayload> {
     let dir: PathBuf = app
         .path()
         .app_data_dir()
         .map_err(|e| MpError::io(format!("resolve app data dir: {e}")))?
         .join("mediapipe")
         .join("models");
-    fs::create_dir_all(&dir).map_err(|e| MpError::io(format!("create {}: {e}", dir.display())))?;
 
+    let scan_dir = dir.clone();
+
+    // Remember the directory before the (blocking) scan, so commands racing
+    // `init()` resolve the models dir instead of seeing MP_NOT_INITIALIZED.
     let state: State<'_, ModelState> = app.state();
     *state
         .models_dir
         .lock()
-        .map_err(|e| MpError::io(format!("state lock: {e}")))? = Some(dir.clone());
+        .map_err(|e| MpError::io(format!("state lock: {e}")))? = Some(dir);
 
-    let cached = models::MODELS
-        .iter()
-        .filter(|m| models::resolve_local(&dir, m).is_ok())
-        .map(|m| m.name)
-        .collect();
-
-    Ok(InitPayload {
-        version: env!("CARGO_PKG_VERSION"),
-        models_dir: dir.display().to_string(),
-        cached,
+    let payload = tauri::async_runtime::spawn_blocking(move || -> MpResult<InitPayload> {
+        fs::create_dir_all(&scan_dir)
+            .map_err(|e| MpError::io(format!("create {}: {e}", scan_dir.display())))?;
+        let models = scan_models(&scan_dir);
+        let cached = models.iter().filter(|m| m.cached).map(|m| m.name).collect();
+        Ok(InitPayload {
+            version: env!("CARGO_PKG_VERSION"),
+            models_dir: scan_dir.display().to_string(),
+            cached,
+            models,
+        })
     })
+    .await
+    .map_err(|e| MpError::io(format!("init task panicked: {e}")))??;
+
+    Ok(payload)
 }
 
 /// Local-only: never touches the network. `MP_MODEL_MISSING` if not cached.
 #[tauri::command]
-pub fn ensure_model<R: Runtime>(app: AppHandle<R>, name: &str) -> MpResult<ModelStatus> {
+pub async fn ensure_model<R: Runtime>(app: AppHandle<R>, name: &str) -> MpResult<ModelStatus> {
     let info = models::find(name)?;
     let dir = models_dir(&app)?;
-    let path = models::resolve_local(&dir, info)?;
+    let path = tauri::async_runtime::spawn_blocking(move || models::resolve_local(&dir, info))
+        .await
+        .map_err(|e| MpError::io(format!("verify task panicked: {e}")))??;
     Ok(status_for(info, path, "cached", None))
 }
 
-/// Downloads (this repo's Releases first, official bucket second), verifies, writes atomically.
-/// Guarded by the separate `allow-download` permission.
+/// Downloads (this repo's Releases first, official bucket second), verifies and
+/// writes atomically. Guarded by the separate `allow-download` permission.
+/// `force` re-downloads even when a verified copy exists. Concurrent calls for
+/// the same model download once; the rest see `cached`.
 #[tauri::command]
-pub async fn download_model<R: Runtime>(app: AppHandle<R>, name: String) -> MpResult<ModelStatus> {
+pub async fn download_model<R: Runtime>(
+    app: AppHandle<R>,
+    name: String,
+    force: Option<bool>,
+) -> MpResult<ModelStatus> {
     let info = models::find(&name)?;
     let dir = models_dir(&app)?;
+    let force = force.unwrap_or(false);
     let app2 = app.clone();
+    let lock = download_lock(info.name);
+    let dl_dir = dir.clone();
 
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        models::download(info, move |received, total| {
+    let source = tauri::async_runtime::spawn_blocking(move || -> MpResult<Option<&'static str>> {
+        let _guard = lock
+            .lock()
+            .map_err(|e| MpError::io(format!("download lock: {e}")))?;
+        // A concurrent call may have finished the download while we waited.
+        if !needs_download(force, models::resolve_local(&dl_dir, info).is_ok()) {
+            return Ok(None);
+        }
+        let outcome = models::download(info, move |received, total| {
             let _ = app2.emit(
                 PROGRESS_EVENT,
                 DownloadProgress {
@@ -125,23 +226,160 @@ pub async fn download_model<R: Runtime>(app: AppHandle<R>, name: String) -> MpRe
                     total,
                 },
             );
-        })
+        })?;
+        let path = models::local_path(&dl_dir, info);
+        models::write_atomic(&path, &outcome.bytes)?;
+        Ok(Some(outcome.source))
     })
     .await
     .map_err(|e| MpError::io(format!("download task panicked: {e}")))??;
 
     let path = models::local_path(&dir, info);
-    models::write_atomic(&path, &outcome.bytes)?;
-    Ok(status_for(info, path, "downloaded", Some(outcome.source)))
+    Ok(match source {
+        Some(source) => status_for(info, path, "downloaded", Some(source)),
+        None => status_for(info, path, "cached", None),
+    })
 }
 
-/// Returns the raw model bytes (as an ArrayBuffer in JS) after re-verifying the hash.
+/// Returns the raw model bytes (as an ArrayBuffer in JS) after verifying the
+/// hash. Re-reading an unchanged file does not re-hash it.
 #[tauri::command]
-pub fn read_model<R: Runtime>(app: AppHandle<R>, name: &str) -> MpResult<tauri::ipc::Response> {
+pub async fn read_model<R: Runtime>(
+    app: AppHandle<R>,
+    name: &str,
+) -> MpResult<tauri::ipc::Response> {
     let info = models::find(name)?;
     let dir = models_dir(&app)?;
-    let path = models::resolve_local(&dir, info)?;
-    let bytes =
-        fs::read(&path).map_err(|e| MpError::io(format!("read {}: {e}", path.display())))?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || models::read_verified(&dir, info))
+        .await
+        .map_err(|e| MpError::io(format!("read task panicked: {e}")))??;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Disk-only: manifest + cache status for every model.
+#[tauri::command]
+pub async fn list_models<R: Runtime>(app: AppHandle<R>) -> MpResult<Vec<ModelEntry>> {
+    let dir = models_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(scan_models(&dir)))
+        .await
+        .map_err(|e| MpError::io(format!("list task panicked: {e}")))?
+}
+
+/// Disk-only: deletes a cached model (useful after `MP_MODEL_CORRUPT`) and any
+/// temp file left by an interrupted download. `removed: false` means no file.
+#[tauri::command]
+pub async fn remove_model<R: Runtime>(app: AppHandle<R>, name: &str) -> MpResult<RemoveResult> {
+    let info = models::find(name)?;
+    let dir = models_dir(&app)?;
+    let path = models::local_path(&dir, info);
+    let removed = tauri::async_runtime::spawn_blocking(move || models::remove_cached(&dir, info))
+        .await
+        .map_err(|e| MpError::io(format!("remove task panicked: {e}")))??;
+    Ok(RemoveResult {
+        name: info.name,
+        removed,
+        path: path.display().to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payloads_use_camel_case_field_names() {
+        // Tauri return payloads are plain serde output; JS expects camelCase.
+        let entry = ModelEntry {
+            name: "hand_landmarker",
+            file: "hand_landmarker.task",
+            sha256: "abc",
+            expected_size: 5,
+            cached: false,
+            actual_size: None,
+            path: "/tmp/hand_landmarker.task".into(),
+            error: Some("MP_MODEL_MISSING"),
+        };
+        let init = serde_json::to_value(InitPayload {
+            version: "test",
+            models_dir: "/tmp".into(),
+            cached: vec![],
+            models: vec![entry],
+        })
+        .unwrap();
+        assert_eq!(init["modelsDir"], "/tmp");
+        assert!(init.get("models_dir").is_none());
+        assert_eq!(init["models"][0]["expectedSize"], 5);
+        assert_eq!(init["models"][0]["actualSize"], serde_json::Value::Null);
+        assert_eq!(init["models"][0]["error"], "MP_MODEL_MISSING");
+        assert!(init["models"][0].get("expected_size").is_none());
+
+        let status = serde_json::to_value(ModelStatus {
+            name: "hand_landmarker",
+            status: "cached",
+            source: None,
+            path: "/tmp/x".into(),
+            size: 5,
+        })
+        .unwrap();
+        assert_eq!(status["name"], "hand_landmarker");
+        assert_eq!(status["source"], serde_json::Value::Null);
+
+        let removed = serde_json::to_value(RemoveResult {
+            name: "hand_landmarker",
+            removed: true,
+            path: "/tmp/x".into(),
+        })
+        .unwrap();
+        assert_eq!(removed["removed"], true);
+    }
+
+    #[test]
+    fn force_controls_cache_reuse() {
+        assert!(!needs_download(false, true));
+        assert!(needs_download(false, false));
+        assert!(needs_download(true, true));
+        assert!(needs_download(true, false));
+    }
+
+    #[test]
+    fn entry_for_tracks_missing_cached_and_corrupt() {
+        use sha2::{Digest, Sha256};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let dir = std::env::temp_dir().join(format!(
+            "mp-entry-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let info: &'static ModelInfo = Box::leak(Box::new(ModelInfo {
+            name: "t",
+            file: "t.task",
+            sha256: Box::leak(models::hex_for_test(&Sha256::digest(b"hello")).into_boxed_str()),
+            size: 5,
+            official_url: "",
+        }));
+
+        let missing = entry_for(info, &dir);
+        assert!(!missing.cached);
+        assert_eq!(missing.error, Some("MP_MODEL_MISSING"));
+        assert_eq!(missing.actual_size, None);
+
+        models::write_atomic(&models::local_path(&dir, info), b"hello").unwrap();
+        let cached = entry_for(info, &dir);
+        assert!(cached.cached, "{cached:?}");
+        assert_eq!(cached.error, None);
+        assert_eq!(cached.actual_size, Some(5));
+        assert_eq!(cached.expected_size, 5);
+
+        models::write_atomic(&models::local_path(&dir, info), b"nope").unwrap();
+        let corrupt = entry_for(info, &dir);
+        assert!(!corrupt.cached);
+        assert_eq!(corrupt.error, Some("MP_MODEL_CORRUPT"));
+        assert_eq!(corrupt.actual_size, Some(4));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

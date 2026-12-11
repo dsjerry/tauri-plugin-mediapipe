@@ -6,8 +6,8 @@
  * await init();
  * await ensureModel("hand_landmarker");
  * const task = await createTask("hand_landmarker", { numHands: 2 });
- * const result = await processFrame(task.id, bitmap);   // result.hands[0].landmarks → 21 points
- * await closeTask(task.id);
+ * const result = await processFrame(task, bitmap);   // result.hands[0].landmarks → 21 points
+ * await closeTask(task);
  * ```
  */
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -17,22 +17,30 @@ import {
   closeEntry,
   createEntry,
   detectOnce,
+  downloadModelNow,
   ensureModelLocal,
+  forgetModelBytes,
   getEntry,
   initialize,
   isInitialized,
-  downloadModel,
+  listModelsNow,
   PROGRESS_EVENT,
+  removeModelNow,
 } from "./engine.js";
 import { ErrorCodes, MediaPipeError, toMediaPipeError } from "./errors.js";
 import * as stream from "./stream.js";
 import type {
   CreateTaskOptions,
+  DownloadModelOptions,
+  DownloadProgress,
   EnsureModelOptions,
   FrameSource,
+  InitInfo,
   InitOptions,
+  ModelEntry,
   ModelName,
   ModelStatus,
+  RemoveModelResult,
   ResultFor,
   StartStreamOptions,
   Task,
@@ -41,52 +49,120 @@ import type {
 export { ErrorCodes, MediaPipeError, toMediaPipeError };
 export type * from "./types.js";
 
-export interface InitInfo {
-  version: string;
-  modelsDir: string;
-  cached: ModelName[];
+function assertReady(): void {
+  if (!isInitialized()) throw new MediaPipeError(ErrorCodes.NOT_INITIALIZED, "call init() first");
+}
+
+async function withProgress<T>(
+  name: ModelName,
+  onProgress: ((p: DownloadProgress) => void) | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  let unlisten: UnlistenFn | null = null;
+  if (onProgress) {
+    try {
+      unlisten = await listen<DownloadProgress>(PROGRESS_EVENT, (ev) => {
+        if (ev.payload.name === name) onProgress(ev.payload);
+      });
+    } catch {
+      /* progress is optional; a missing event bridge must not block the download */
+    }
+  }
+  try {
+    return await run();
+  } finally {
+    unlisten?.();
+  }
+}
+
+function mapDownloadError(e: unknown): MediaPipeError {
+  const err = toMediaPipeError(e);
+  if (err.code === ErrorCodes.PERMISSION_DENIED) {
+    return new MediaPipeError(
+      ErrorCodes.DOWNLOAD_NOT_ALLOWED,
+      "model download is not permitted; add the `mediapipe:allow-download` permission or pre-place the file",
+    );
+  }
+  return err;
 }
 
 /**
  * Must be called once before anything else. Loads the WASM runtime and
- * prepares the model cache directory. Safe to call repeatedly.
+ * prepares the model cache directory. Safe to call repeatedly; a failed init
+ * can be retried.
  */
 export async function init(opts: InitOptions = {}): Promise<InitInfo> {
   return initialize(opts.wasmBasePath);
 }
 
 /**
- * Makes sure a model is available locally. Local copy wins; otherwise it
- * downloads (this repo's Releases first, official bucket second) when allowed.
+ * Makes sure a model is available locally. Local copy wins; a corrupt cache is
+ * removed and re-downloaded when downloads are allowed. Otherwise it downloads
+ * (this repo's Releases first, official bucket second).
  */
 export async function ensureModel(name: ModelName, opts: EnsureModelOptions = {}): Promise<ModelStatus> {
-  if (!isInitialized()) throw new MediaPipeError(ErrorCodes.NOT_INITIALIZED, "call init() first");
+  assertReady();
+  let localError: MediaPipeError;
   try {
     return await ensureModelLocal(name);
   } catch (e) {
-    const err = toMediaPipeError(e);
-    if (err.code !== ErrorCodes.MODEL_MISSING || opts.download === false) throw err;
+    localError = toMediaPipeError(e);
+  }
+  if (localError.code !== ErrorCodes.MODEL_MISSING && localError.code !== ErrorCodes.MODEL_CORRUPT) {
+    throw localError;
+  }
+  if (opts.download === false) throw localError;
+
+  if (localError.code === ErrorCodes.MODEL_CORRUPT) {
+    // Best effort: the download overwrites the file anyway, but removing first
+    // also clears the verification cache and stale temp files.
+    try {
+      await removeModelNow(name);
+    } catch {
+      /* ignore; the download below is the operation the caller cares about */
+    }
   }
 
-  let unlisten: UnlistenFn | null = null;
-  if (opts.onProgress) {
-    unlisten = await listen<{ name: ModelName; received: number; total: number }>(PROGRESS_EVENT, (ev) => {
-      if (ev.payload.name === name) opts.onProgress!(ev.payload);
-    });
-  }
   try {
-    return await downloadModel(name);
+    return await withProgress(name, opts.onProgress, () => downloadModelNow(name));
   } catch (e) {
-    const err = toMediaPipeError(e);
-    if (err.code === ErrorCodes.PERMISSION_DENIED) {
-      throw new MediaPipeError(
-        ErrorCodes.DOWNLOAD_NOT_ALLOWED,
-        "model is not cached and download is not permitted; add the `mediapipe:allow-download` permission or pre-place the file",
-      );
-    }
-    throw err;
-  } finally {
-    unlisten?.();
+    throw mapDownloadError(e);
+  }
+}
+
+/**
+ * Forces a download, replacing a cached copy. Requires the
+ * `mediapipe:allow-download` permission.
+ */
+export async function downloadModel(name: ModelName, opts: DownloadModelOptions = {}): Promise<ModelStatus> {
+  assertReady();
+  try {
+    return await withProgress(name, opts.onProgress, () => downloadModelNow(name, true));
+  } catch (e) {
+    throw mapDownloadError(e);
+  }
+}
+
+/** Manifest + cache status for every model the plugin knows about. Disk only. */
+export async function listModels(): Promise<ModelEntry[]> {
+  assertReady();
+  try {
+    return await listModelsNow();
+  } catch (e) {
+    throw toMediaPipeError(e);
+  }
+}
+
+/**
+ * Deletes a cached model and returns whether a file was removed. Disk only;
+ * call `ensureModel` afterwards to fetch it again.
+ */
+export async function removeModel(name: ModelName): Promise<RemoveModelResult> {
+  assertReady();
+  try {
+    return await removeModelNow(name);
+  } catch (e) {
+    throw toMediaPipeError(e);
   }
 }
 
@@ -101,6 +177,7 @@ export async function createTask<K extends ModelName>(kind: K, opts: CreateTaskO
       id,
       kind,
       delegate: entry.delegate,
+      numHands: entry.numHands,
       warmupMs,
       get closed() {
         return entry.closed;
@@ -116,9 +193,19 @@ function idOf(task: string | Task): string {
 }
 
 /** Runs one frame in IMAGE mode. Pass the `Task` (not just its id) to get the typed result. */
-export async function processFrame<K extends ModelName>(task: Task<K> | string, frame: FrameSource): Promise<ResultFor<K>> {
+export async function processFrame<K extends ModelName>(
+  task: Task<K> | string,
+  frame: FrameSource,
+): Promise<ResultFor<K>> {
+  const id = idOf(task);
   try {
-    return await detectOnce(getEntry(idOf(task)), frame);
+    if (stream.isRunning(id)) {
+      throw new MediaPipeError(
+        ErrorCodes.STREAM_RUNNING,
+        `task ${id} is streaming; call stopStream before processFrame`,
+      );
+    }
+    return await detectOnce(getEntry(id), frame);
   } catch (e) {
     throw toMediaPipeError(e);
   }
@@ -157,4 +244,5 @@ export async function closeTask(task: Task | string): Promise<void> {
 export async function dispose(): Promise<void> {
   stream.stopAll();
   await closeAll();
+  forgetModelBytes();
 }
