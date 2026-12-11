@@ -80,8 +80,8 @@ pub fn local_path(models_dir: &Path, info: &ModelInfo) -> PathBuf {
 /// back by userspace (`touch -m -r ref file`), so a same-size rewrite could
 /// otherwise hit the verification cache and be served as SHA256-verified.
 /// `ctime` cannot be set by userspace and therefore advances on every content
-/// write, even when `mtime` is restored; `ino` / `file_index` changes when the
-/// file is replaced rather than rewritten in place.
+/// write, even when `mtime` is restored; the inode changes when the file is
+/// replaced rather than rewritten in place.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Stamp {
     len: u64,
@@ -100,11 +100,39 @@ fn verified_cache() -> &'static Mutex<HashMap<PathBuf, Stamp>> {
 fn file_stamp(path: &Path) -> MpResult<Stamp> {
     let meta =
         fs::metadata(path).map_err(|e| MpError::io(format!("stat {}: {e}", path.display())))?;
-    Ok(stamp_of(&meta))
+    Ok(stamp_of(path, &meta))
+}
+
+/// The Windows change time (`FILE_BASIC_INFO.ChangeTime`): it is maintained by
+/// the filesystem and, unlike the modification time, cannot be set by
+/// userspace — `SetFileTime` only covers creation / access / write times.
+#[cfg(windows)]
+fn windows_change_time(path: &Path) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+
+    let file = fs::File::open(path).ok()?;
+    let handle: HANDLE = file.as_raw_handle();
+    let mut info = FILE_BASIC_INFO::default();
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            std::ptr::addr_of_mut!(info).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some(info.ChangeTime as u64)
 }
 
 #[cfg(unix)]
-fn stamp_of(meta: &fs::Metadata) -> Stamp {
+fn stamp_of(_path: &Path, meta: &fs::Metadata) -> Stamp {
     use std::os::unix::fs::MetadataExt;
     Stamp {
         len: meta.len(),
@@ -116,19 +144,22 @@ fn stamp_of(meta: &fs::Metadata) -> Stamp {
 }
 
 #[cfg(windows)]
-fn stamp_of(meta: &fs::Metadata) -> Stamp {
+fn stamp_of(path: &Path, meta: &fs::Metadata) -> Stamp {
     use std::os::windows::fs::MetadataExt;
     Stamp {
         len: meta.len(),
         // 100ns intervals since the Windows epoch.
         mtime: meta.last_write_time(),
-        ctime: meta.creation_time(),
-        ino: meta.file_index(),
+        // The kernel change time advances on every write, even when the
+        // modification time is rolled back; fall back to the creation time
+        // (which changes when the file is replaced) if it is unavailable.
+        ctime: windows_change_time(path).unwrap_or_else(|| meta.creation_time()),
+        ino: 0,
     }
 }
 
 #[cfg(not(any(unix, windows)))]
-fn stamp_of(meta: &fs::Metadata) -> Stamp {
+fn stamp_of(_path: &Path, meta: &fs::Metadata) -> Stamp {
     let mtime = meta
         .modified()
         .ok()

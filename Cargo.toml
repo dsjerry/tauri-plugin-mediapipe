@@ -21,5 +21,10 @@ ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 [build-dependencies]
 tauri-plugin = { version = "2", features = ["build"] }
 
+[target.'cfg(windows)'.dependencies]
+# `FILE_BASIC_INFO.ChangeTime` — the Windows change time, which (like the Unix
+# `ctime`) is maintained by the kernel and cannot be set by userspace.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 serde_json = "1"
