@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -26,6 +26,25 @@ jobs:
       - name: Install Tauri system dependencies (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  rust-macos:
+    name: Rust crate (macos-latest, best effort)
+    runs-on: macos-latest
+    # macOS arm64 runners are capacity-constrained: a job that cannot get one
+    # is cancelled after ~15 minutes with "The job was not acquired by Runner
+    # of type hosted", which fails the whole run for reasons unrelated to the
+    # code. macOS stays covered, but a capacity cancellation must not block a
+    # PR — real compile errors are still reported on this job.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -59,13 +78,18 @@ jobs:
         working-directory: examples/hand-demo
 
   example:
-    name: Example app cargo check (macOS)
-    runs-on: macos-latest
+    name: Example app cargo check
+    # Runs on Linux: macOS runners are capacity-constrained and a job that
+    # cannot get one is cancelled after ~15 minutes, which made this check
+    # flaky for reasons that have nothing to do with the code.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: examples/hand-demo/src-tauri
+      - name: Install Tauri system dependencies (Linux)
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
       - run: cargo check
         working-directory: examples/hand-demo/src-tauri
