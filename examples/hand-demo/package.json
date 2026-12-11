@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
-    "probe": "MP_PROBE=1 vite"
+    "probe": "MP_PROBE=1 vite",
+    "prepare": "npm --prefix ../../guest-js ci --no-audit --no-fund && npm --prefix ../../guest-js run build"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",

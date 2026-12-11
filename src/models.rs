@@ -73,8 +73,22 @@ pub fn local_path(models_dir: &Path, info: &ModelInfo) -> PathBuf {
     models_dir.join(info.file)
 }
 
-/// `(size, mtime)` stamp identifying one on-disk state of a file.
-type Stamp = (u64, u64);
+/// Identifies one on-disk state of a file.
+///
+/// Besides `size` and `mtime` this carries the kernel-maintained change time
+/// and the inode / file index. `mtime` alone is not enough: it can be rolled
+/// back by userspace (`touch -m -r ref file`), so a same-size rewrite could
+/// otherwise hit the verification cache and be served as SHA256-verified.
+/// `ctime` cannot be set by userspace and therefore advances on every content
+/// write, even when `mtime` is restored; `ino` / `file_index` changes when the
+/// file is replaced rather than rewritten in place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Stamp {
+    len: u64,
+    mtime: u64,
+    ctime: u64,
+    ino: u64,
+}
 
 /// Verification results keyed by path → stamp. An unchanged file is hashed at
 /// most once per process; `write_atomic` / `remove_cached` invalidate entries.
@@ -86,13 +100,47 @@ fn verified_cache() -> &'static Mutex<HashMap<PathBuf, Stamp>> {
 fn file_stamp(path: &Path) -> MpResult<Stamp> {
     let meta =
         fs::metadata(path).map_err(|e| MpError::io(format!("stat {}: {e}", path.display())))?;
+    Ok(stamp_of(&meta))
+}
+
+#[cfg(unix)]
+fn stamp_of(meta: &fs::Metadata) -> Stamp {
+    use std::os::unix::fs::MetadataExt;
+    Stamp {
+        len: meta.len(),
+        mtime: meta.mtime() as u64 * 1_000_000_000 + meta.mtime_nsec() as u64,
+        // ctime is maintained by the kernel and cannot be set by userspace.
+        ctime: meta.ctime() as u64 * 1_000_000_000 + meta.ctime_nsec() as u64,
+        ino: meta.ino(),
+    }
+}
+
+#[cfg(windows)]
+fn stamp_of(meta: &fs::Metadata) -> Stamp {
+    use std::os::windows::fs::MetadataExt;
+    Stamp {
+        len: meta.len(),
+        // 100ns intervals since the Windows epoch.
+        mtime: meta.last_write_time(),
+        ctime: meta.creation_time(),
+        ino: meta.file_index(),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn stamp_of(meta: &fs::Metadata) -> Stamp {
     let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
-    Ok((meta.len(), mtime))
+    Stamp {
+        len: meta.len(),
+        mtime,
+        ctime: 0,
+        ino: 0,
+    }
 }
 
 fn cache_get(path: &Path, stamp: Stamp) -> bool {
@@ -156,8 +204,8 @@ pub fn verify_file(path: &Path, info: &ModelInfo) -> MpResult<()> {
     if cache_get(path, stamp) {
         return Ok(());
     }
-    if stamp.0 != info.size {
-        return Err(size_mismatch(info, stamp.0));
+    if stamp.len != info.size {
+        return Err(size_mismatch(info, stamp.len));
     }
     let mut f =
         fs::File::open(path).map_err(|e| MpError::io(format!("open {}: {e}", path.display())))?;
@@ -327,8 +375,8 @@ pub fn read_verified(models_dir: &Path, info: &ModelInfo) -> MpResult<Vec<u8>> {
     }
     // Reject a wrong-sized file before pulling it into memory.
     let before = file_stamp(&path)?;
-    if before.0 != info.size {
-        return Err(size_mismatch(info, before.0));
+    if before.len != info.size {
+        return Err(size_mismatch(info, before.len));
     }
     let bytes =
         fs::read(&path).map_err(|e| MpError::io(format!("read {}: {e}", path.display())))?;
@@ -338,8 +386,8 @@ pub fn read_verified(models_dir: &Path, info: &ModelInfo) -> MpResult<Vec<u8>> {
     if cache_get(&path, stamp) {
         return Ok(bytes);
     }
-    if stamp.0 != info.size {
-        return Err(size_mismatch(info, stamp.0));
+    if stamp.len != info.size {
+        return Err(size_mismatch(info, stamp.len));
     }
     check_digest(&hex(&Sha256::digest(&bytes)), info)?;
     cache_put(&path, stamp);
@@ -442,6 +490,55 @@ mod tests {
             .filter(|n| n.contains(".tmp."))
             .collect();
         assert!(leftovers.is_empty(), "tmp files left behind: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A same-size rewrite that restores `mtime` must not be served from the
+    /// verification cache: the kernel-maintained `ctime` (Unix) / file index
+    /// (Windows) still changes, so the cache misses and the digest is checked.
+    #[cfg(unix)]
+    #[test]
+    fn same_size_rewrite_with_restored_mtime_is_rejected() {
+        let dir = temp_dir("mtime");
+        let info = info_for(b"hello");
+        let path = local_path(&dir, &info);
+        write_atomic(&path, b"hello").unwrap();
+        assert!(verify_file(&path, &info).is_ok());
+        let stamp_before = file_stamp(&path).unwrap();
+
+        // Remember the current mtime, then poison the file in place with
+        // same-length content and restore the old mtime afterwards.
+        let reference = dir.join("reference");
+        fs::write(&reference, b"").unwrap();
+        let touch = |args: &[&str]| {
+            let out = std::process::Command::new("touch")
+                .args(args)
+                .output()
+                .expect("run touch");
+            assert!(
+                out.status.success(),
+                "touch {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        touch(&[
+            "-m",
+            "-r",
+            path.to_str().unwrap(),
+            reference.to_str().unwrap(),
+        ]);
+        fs::write(&path, b"world").unwrap();
+        touch(&[
+            "-m",
+            "-r",
+            reference.to_str().unwrap(),
+            path.to_str().unwrap(),
+        ]);
+
+        // The stamp must have changed even though size and mtime are identical.
+        assert_ne!(stamp_before, file_stamp(&path).unwrap());
+        assert_eq!(verify_file(&path, &info).unwrap_err().code, MODEL_CORRUPT);
+        assert_eq!(read_verified(&dir, &info).unwrap_err().code, MODEL_CORRUPT);
         let _ = fs::remove_dir_all(&dir);
     }
 

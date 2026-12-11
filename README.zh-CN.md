@@ -60,6 +60,8 @@ export default defineConfig({ optimizeDeps: { exclude: ["tauri-plugin-mediapipe"
 
 每个文件落盘前都会比对固定的 SHA256；不匹配则返回 `MP_MODEL_CORRUPT`，且不写入缓存。
 
+校验结果按**进程内缓存**：只要文件状态未变（大小、修改时间、inode / 变更时间），每次运行最多只会哈希一次，因此重复调用 `ensureModel` / `createTask` 不会反复哈希 8 MB。该缓存不落盘，因此冷启动时每个已缓存模型仍会校验一次（每个 8 MB 模型约 4 ms）—— 摘要校验在每次进程启动时依旧会执行。
+
 | 模型 | 大小 | SHA256 |
 |---|---|---|
 | `hand_landmarker` | 7.8 MB | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |

@@ -154,6 +154,15 @@ pub async fn init<R: Runtime>(app: AppHandle<R>) -> MpResult<InitPayload> {
         .join("models");
 
     let scan_dir = dir.clone();
+
+    // Remember the directory before the (blocking) scan, so commands racing
+    // `init()` resolve the models dir instead of seeing MP_NOT_INITIALIZED.
+    let state: State<'_, ModelState> = app.state();
+    *state
+        .models_dir
+        .lock()
+        .map_err(|e| MpError::io(format!("state lock: {e}")))? = Some(dir);
+
     let payload = tauri::async_runtime::spawn_blocking(move || -> MpResult<InitPayload> {
         fs::create_dir_all(&scan_dir)
             .map_err(|e| MpError::io(format!("create {}: {e}", scan_dir.display())))?;
@@ -168,12 +177,6 @@ pub async fn init<R: Runtime>(app: AppHandle<R>) -> MpResult<InitPayload> {
     })
     .await
     .map_err(|e| MpError::io(format!("init task panicked: {e}")))??;
-
-    let state: State<'_, ModelState> = app.state();
-    *state
-        .models_dir
-        .lock()
-        .map_err(|e| MpError::io(format!("state lock: {e}")))? = Some(dir);
 
     Ok(payload)
 }

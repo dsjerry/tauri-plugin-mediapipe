@@ -67,6 +67,8 @@ The Rust half never touches frames; all inference happens in the WebView.
 
 Every file is verified against a pinned SHA256 before it is written to disk; a mismatch yields `MP_MODEL_CORRUPT` and nothing is cached.
 
+Verification results are cached **per process**: a file whose on-disk state is unchanged (size, modification time, inode/change time) is hashed at most once per run, so repeated `ensureModel` / `createTask` calls do not re-hash 8 MB. The cache is not persisted, so a cold start re-verifies each cached model once (~4 ms per 8 MB model) — the digest is still checked on every process launch.
+
 | Model | Size | SHA256 |
 |---|---|---|
 | `hand_landmarker` | 7.8 MB | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
