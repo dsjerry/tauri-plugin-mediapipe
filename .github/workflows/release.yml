@@ -118,7 +118,12 @@ jobs:
           # with code 1 ("aborting upload due to dry run") and would fail the
           # step even though the packaging itself succeeded.
           cargo package --no-verify
-          cd target/package/tauri-plugin-mediapipe-*/
+          # `cargo package` leaves the .crate file behind, not an unpacked
+          # directory — unpack it ourselves and compile exactly what would
+          # be uploaded.
+          mkdir -p target/package/verify
+          tar -xzf target/package/tauri-plugin-mediapipe-*.crate -C target/package/verify
+          cd target/package/verify/tauri-plugin-mediapipe-*/
           cargo build
 
   publish-crate:
