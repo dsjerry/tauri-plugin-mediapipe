@@ -4,7 +4,7 @@
 
 [English](https://www.npmjs.com/package/tauri-plugin-mediapipe) | [简体中文](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 
-> **Status: release candidate (`1.0.0-rc.1`, published under the npm `next` dist-tag).** Verified end to end on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, ~65 fps on a video stream. Windows and Linux are **not yet verified** — CI runs the same acceptance probe on both, but no run on those platforms has been observed yet.
+> **Status: release candidate (`1.0.0-rc.1`, published under the npm `next` dist-tag).** Verified end to end on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, ~65 fps on a video stream. **Windows is verified** by the CI acceptance probe on `windows-latest` (WebView2, CPU delegate). **Linux is not verified yet** — WebKitGTK has no WebGL context in a headless CI runner, so inference cannot start.
 
 This npm package is the **JavaScript half** of the plugin. Tauri v2 plugins always ship as a pair, so you also need the Rust crate of the same name:
 

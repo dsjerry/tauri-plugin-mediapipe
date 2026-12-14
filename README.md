@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **Status: release candidate (`1.0.0-rc.1`).** `1.0.0-rc.1` is published to [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and to npm under the **`next`** dist-tag; `latest` still points at `0.1.0-alpha.3`. Release notes: [CHANGELOG.md](./CHANGELOG.md) · frozen API surface: [docs/api-stability.md](./docs/api-stability.md) · release process: [docs/releasing.md](./docs/releasing.md). Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. Windows and Linux are **not yet verified** — a CI workflow now runs the same acceptance probe on both, but no run on those platforms has been observed yet (see [docs/e2e-probe.md](./docs/e2e-probe.md)). Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
+> **Status: release candidate (`1.0.0-rc.1`).** `1.0.0-rc.1` is published to [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and to npm under the **`next`** dist-tag; `latest` still points at `0.1.0-alpha.3`. Release notes: [CHANGELOG.md](./CHANGELOG.md) · frozen API surface: [docs/api-stability.md](./docs/api-stability.md) · release process: [docs/releasing.md](./docs/releasing.md). Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. **Windows is verified** by the CI acceptance probe on `windows-latest` (WebView2, CPU delegate): 21 landmarks, correct gesture and lifecycle error codes (see [docs/e2e-probe.md](./docs/e2e-probe.md)). **Linux is not verified yet** — the probe runs there but WebKitGTK has no WebGL context in a headless CI runner, so inference cannot start. Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
 
 ## Why
 
@@ -210,8 +210,8 @@ All rejections are `MediaPipeError` instances with `.code`; `toMediaPipeError(e)
 | Platform | WebView | Notes |
 |---|---|---|
 | macOS | WKWebView | **Verified** — 17–20 ms per 640×480 static frame, 65 fps stream, Apple Silicon |
-| Windows | WebView2 (Chromium) | Not yet verified (expected to be the easiest platform); the CI probe runs it headlessly with the CPU delegate |
-| Linux | WebKitGTK | Not yet verified; the package ships both SIMD and no-SIMD WASM builds, so a WebView without WebAssembly SIMD still starts (GPU may fall back to CPU). The CI probe runs it under Xvfb with the CPU delegate |
+| Windows | WebView2 (Chromium) | **Verified in CI** — the acceptance probe passes on `windows-latest` (CPU delegate, ~74 ms per frame, ~14 fps on a shared runner) |
+| Linux | WebKitGTK | **Not yet verified.** The package ships both SIMD and no-SIMD WASM builds, so a WebView without WebAssembly SIMD still starts (GPU may fall back to CPU). The CI probe runs under Xvfb with the CPU delegate and currently fails: WebKitGTK in a headless runner has no WebGL context (`GLctx.activeTexture`), which MediaPipe still touches even on the CPU delegate |
 
 Platform claims are backed by the acceptance probe in [`examples/hand-demo`](./examples/hand-demo) — see [docs/e2e-probe.md](./docs/e2e-probe.md) for what it covers, how to run it yourself, and what is still unverified.
 

@@ -311,6 +311,21 @@ The runner's summary and `probe-run.log.summary.json` distinguish the cases:
 
 ## 6. What is still unverified
 
+### Observed results
+
+| Platform | CI job | Result |
+| --- | --- | --- |
+| macOS (Apple Silicon, WKWebView) | manual, local | **PASS** — GPU delegate, 21 landmarks, 11 ms median frame, ~60 fps |
+| Windows (`windows-latest`, WebView2) | `Probe (windows-latest)` | **PASS** — CPU delegate, 21 landmarks, `Open_Palm` 0.65, every lifecycle error code correct, ~74 ms median frame, ~14 fps on the shared runner |
+| Linux (`ubuntu-latest`, WebKitGTK under Xvfb) | `Probe (ubuntu-latest)` | **FAIL** — the model downloads and the task is created, but the first frame dies with `TypeError: undefined is not an object (evaluating 'GLctx.activeTexture')`: headless WebKitGTK has no WebGL context, and MediaPipe touches it even on the CPU delegate |
+
+The Linux failure is a *WebGL availability* problem, not a plugin bug: the
+WebKitGTK build in a headless container has no GL context, and MediaPipe's
+graph setup calls into WebGL before the CPU delegate takes over. The fixes
+worth trying are all on the runner side: a software GL stack
+(`mesa-utils`, `libgl1-mesa-dri`, `libegl-mesa0`), not disabling WebKit's
+compositing mode, or a WebKitGTK build with SwiftShader.
+
 - **The GPU delegate on Linux and Windows.** Only the CPU delegate is covered
   by the CI jobs today. The GPU path on WebKitGTK/WebView2 is untested.
 - **Camera capture.** No platform is verified with a real camera; the probe

@@ -4,7 +4,7 @@
 
 [English](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) | [简体中文](https://www.npmjs.com/package/tauri-plugin-mediapipe)
 
-> **状态：发布候选版（`1.0.0-rc.1`，发布在 npm 的 `next` dist-tag 下）。** 已在 macOS（Apple Silicon，WKWebView）端到端验证：单手 21 个关键点、单张静态帧 17–20 ms、视频流约 65 fps。**Windows 与 Linux 尚未验证** —— CI 会在这两个平台跑同一个验收探针，但还没有观察到实际运行结果。
+> **状态：发布候选版（`1.0.0-rc.1`，发布在 npm 的 `next` dist-tag 下）。** 已在 macOS（Apple Silicon，WKWebView）端到端验证：单手 21 个关键点、单张静态帧 17–20 ms、视频流约 65 fps。**Windows 已验证** —— `windows-latest` 上的 CI 验收探针通过（WebView2，CPU delegate）。**Linux 尚未验证** —— 无头 CI runner 里的 WebKitGTK 没有 WebGL 上下文，推理无法启动。
 
 这个 npm 包是插件的**JS 半边**。Tauri v2 插件永远是成对发布的，所以还需要同名的 Rust crate：
 

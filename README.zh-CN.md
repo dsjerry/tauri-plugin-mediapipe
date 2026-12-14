@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **当前状态：发布候选版（`1.0.0-rc.1`）。** `1.0.0-rc.1` 已发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe)，npm 侧发布在 **`next`** dist-tag 下；`latest` 仍指向 `0.1.0-alpha.3`。变更日志见 [CHANGELOG.md](./CHANGELOG.md)，冻结的 API 清单见 [docs/api-stability.md](./docs/api-stability.md)，发布流程见 [docs/releasing.md](./docs/releasing.md)。已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。Windows 与 Linux **尚未验证** —— 现在 CI 会在这两个平台跑同一个验收探针，但还没有观察到实际运行结果（见 [docs/e2e-probe.md](./docs/e2e-probe.md)）。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
+> **当前状态：发布候选版（`1.0.0-rc.1`）。** `1.0.0-rc.1` 已发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe)，npm 侧发布在 **`next`** dist-tag 下；`latest` 仍指向 `0.1.0-alpha.3`。变更日志见 [CHANGELOG.md](./CHANGELOG.md)，冻结的 API 清单见 [docs/api-stability.md](./docs/api-stability.md)，发布流程见 [docs/releasing.md](./docs/releasing.md)。已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。**Windows 已验证** —— `windows-latest` 上的 CI 验收探针通过（WebView2，CPU delegate）：21 个关键点、手势与生命周期错误码都正确（见 [docs/e2e-probe.md](./docs/e2e-probe.md)）。**Linux 尚未验证** —— 探针能跑起来，但无头 CI runner 里的 WebKitGTK 拿不到 WebGL 上下文，推理无法启动。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
 
 ## 为什么做这个
 
@@ -203,8 +203,8 @@ await downloadModel("hand_landmarker", {
 | 平台 | WebView | 说明 |
 |---|---|---|
 | macOS | WKWebView | **已验证** —— 640×480 静态帧 17–20ms，视频流 65fps，Apple Silicon |
-| Windows | WebView2（Chromium） | 尚未验证（预期是最省事的平台）；CI 探针以 CPU delegate 无头运行 |
-| Linux | WebKitGTK | 尚未验证；npm 包同时带 SIMD 与 no-SIMD 两套 WASM，不支持 WebAssembly SIMD 的 WebView 也能启动（GPU 可能回退 CPU）。CI 探针在 Xvfb 下以 CPU delegate 运行 |
+| Windows | WebView2（Chromium） | **CI 已验证** —— 验收探针在 `windows-latest` 上通过（CPU delegate，共享 runner 上约 74ms/帧、约 14fps） |
+| Linux | WebKitGTK | **尚未验证。** npm 包同时带 SIMD 与 no-SIMD 两套 WASM，不支持 WebAssembly SIMD 的 WebView 也能启动（GPU 可能回退 CPU）。CI 探针在 Xvfb 下以 CPU delegate 运行，目前失败：无头 runner 里的 WebKitGTK 没有 WebGL 上下文（`GLctx.activeTexture`），而 MediaPipe 即使在 CPU delegate 下仍会碰到它 |
 
 平台结论背后是 [`examples/hand-demo`](./examples/hand-demo) 里的验收探针 —— 覆盖范围、自行运行方式、以及仍未验证的部分见 [docs/e2e-probe.md](./docs/e2e-probe.md)。
 
