@@ -153,13 +153,17 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev
 
+      - name: Get a short-lived crates.io token (OIDC)
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
       - name: Publish the crate
         run: cargo publish --no-verify
         env:
           # crates.io exchanges the GitHub OIDC token for a short-lived
-          # publish token. Requires a cargo that supports Trusted Publishing
-          # (rust-lang/cargo >= 1.85).
-          CARGO_REGISTRY_DEFAULT: crates-io
+          # publish token. Cargo itself does not mint the OIDC token — the
+          # action above does, and hands it over as a registry token.
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
   publish-npm:
     name: Publish to npm
@@ -178,6 +182,20 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: guest-js/package-lock.json
+
+      - name: Diagnose the npm OIDC exchange
+        run: |
+          set -e
+          url="${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=npm:registry.npmjs.org"
+          curl -s -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$url" > /tmp/id.json
+          id_token="$(jq -r .value /tmp/id.json)"
+          echo "id_token length: ${#id_token}"
+          echo "$id_token" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null \
+            | jq '{aud, repository, repository_owner, workflow_ref, job_workflow_ref, environment, ref}' 2>/dev/null || true
+          echo "--- npm token exchange ---"
+          curl -s -X POST https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/tauri-plugin-mediapipe \
+            -H "Authorization: Bearer $id_token" | head -c 1000
+          echo
 
       - name: Publish the npm package
         working-directory: guest-js
