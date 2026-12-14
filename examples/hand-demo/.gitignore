@@ -1,0 +1,3 @@
+# Probe artifacts (see scripts/run-probe.mjs and docs/e2e-probe.md)
+probe-run.log
+probe-run.log.summary.json

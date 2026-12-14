@@ -82,6 +82,9 @@ declare global {
   interface Window {
     __MP_PROBE?: boolean;
     __MP_PROBE_MODELS?: boolean;
+    __MP_PROBE_DELEGATE?: string;
+    __MP_PROBE_SOAK?: number;
+    __MP_PROBE_PROFILE?: string;
   }
 }
 

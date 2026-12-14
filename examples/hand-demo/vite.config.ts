@@ -12,10 +12,25 @@ function probeSink() {
     // (the window opens the bare devUrl, so `?probe=1` cannot be passed through tauri.conf.json).
     transformIndexHtml() {
       const models = process.env.MP_PROBE_MODELS === "1";
+      // "GPU" | "CPU" | null (null = plugin default). CI on headless
+      // WebKitGTK forces "CPU": the GPU delegate needs WebGL2, which the
+      // headless Linux WebView does not provide.
+      const delegate =
+        process.env.MP_PROBE_DELEGATE === "CPU" || process.env.MP_PROBE_DELEGATE === "GPU"
+          ? process.env.MP_PROBE_DELEGATE
+          : null;
+      const soak = Number(process.env.MP_PROBE_SOAK ?? "");
+      // "default" = the macOS-calibrated budgets; "ci" = hardware-independent
+      // budgets for shared CI runners. See src/probe.ts.
+      const profile = process.env.MP_PROBE_PROFILE === "ci" ? "ci" : "default";
       return [
         {
           tag: "script",
-          children: `window.__MP_PROBE = true; window.__MP_PROBE_MODELS = ${models};`,
+          children:
+            `window.__MP_PROBE = true; window.__MP_PROBE_MODELS = ${models}; ` +
+            `window.__MP_PROBE_DELEGATE = ${JSON.stringify(delegate)}; ` +
+            `window.__MP_PROBE_PROFILE = ${JSON.stringify(profile)}; ` +
+            `window.__MP_PROBE_SOAK = ${Number.isFinite(soak) && soak > 0 ? soak : null};`,
           injectTo: "head-prepend" as const,
         },
       ];

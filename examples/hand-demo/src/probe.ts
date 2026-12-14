@@ -24,12 +24,67 @@ import {
 
 import { draw, log } from "./main";
 
-const soakSeconds = Number(new URLSearchParams(location.search).get("soak") ?? "15");
-// Destructive cache round-trip needs MP_PROBE_MODELS=1 (it re-downloads a model).
-const testModelCache = (window as Window & { __MP_PROBE_MODELS?: boolean }).__MP_PROBE_MODELS === true;
+// The dev server injects these (see vite.config.ts) so the probe can be
+// configured without a query string — the Tauri window opens the bare devUrl.
+const probeEnv = window as Window & {
+  __MP_PROBE_MODELS?: boolean;
+  __MP_PROBE_DELEGATE?: string;
+  __MP_PROBE_SOAK?: number;
+  __MP_PROBE_PROFILE?: string;
+};
 
-function report(obj: unknown) {
-  fetch("/__report", { method: "POST", body: typeof obj === "string" ? obj : JSON.stringify(obj) }).catch(() => {});
+/**
+ * Performance budgets of the acceptance run.
+ *
+ * `default` are the values the run was calibrated with: macOS, Apple Silicon,
+ * GPU delegate (11 ms median frame, ~55 fps). They are unchanged.
+ *
+ * `ci` is used by the CI jobs on shared runners, where the CPU delegate is
+ * the only option (no GPU on a Linux container, no real GPU on a Windows
+ * runner). Only the two hardware-dependent budgets differ — every functional
+ * assertion (21 landmarks, one hand found, gesture recognised, lifecycle
+ * error codes, stream stop semantics) is identical in both profiles.
+ */
+const PERF_PROFILES: Record<string, { maxMedianMs: number; minFps: number }> = {
+  default: { maxMedianMs: 25, minFps: 25 },
+  ci: { maxMedianMs: 200, minFps: 10 },
+};
+const profileName =
+  probeEnv.__MP_PROBE_PROFILE && PERF_PROFILES[probeEnv.__MP_PROBE_PROFILE]
+    ? probeEnv.__MP_PROBE_PROFILE
+    : "default";
+const perf = PERF_PROFILES[profileName];
+
+const soakSeconds = Number(
+  probeEnv.__MP_PROBE_SOAK ?? new URLSearchParams(location.search).get("soak") ?? 15,
+);
+// Destructive cache round-trip needs MP_PROBE_MODELS=1 (it re-downloads a model).
+const testModelCache = probeEnv.__MP_PROBE_MODELS === true;
+
+/**
+ * "GPU" | "CPU" | undefined (plugin default). CI on Linux/WebKitGTK sets
+ * CPU: the GPU delegate needs a working WebGL2 stack, which headless
+ * WebKitGTK on a CI runner does not provide.
+ */
+const requestedDelegate =
+  probeEnv.__MP_PROBE_DELEGATE === "CPU" || probeEnv.__MP_PROBE_DELEGATE === "GPU"
+    ? probeEnv.__MP_PROBE_DELEGATE
+    : undefined;
+
+/** Reports one line to the dev-server sink; never throws and never blocks forever. */
+async function report(obj: unknown): Promise<void> {
+  const body = typeof obj === "string" ? obj : JSON.stringify(obj);
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 5000);
+    try {
+      await fetch("/__report", { method: "POST", body, signal: ctl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    /* reporting is best effort — the probe result is also logged to the console */
+  }
 }
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
@@ -43,26 +98,37 @@ export async function runProbe() {
   // Results are stored per step so the final check reads each step's own numbers.
   const steps: Record<string, Record<string, unknown>> = {};
   let current = "start";
-  const step = (name: string, data: Record<string, unknown> = {}) => {
+  // Marks the phase that is *about to run*, so a failure is attributed to the
+  // right phase instead of to the previous one.
+  const beginPhase = (name: string) => {
+    current = name;
+  };
+  // Awaited so the sink sees the steps in order — the CI harness reads them
+  // back from the log to tell "inference ran" from "model never arrived".
+  const step = async (name: string, data: Record<string, unknown> = {}) => {
     current = name;
     steps[name] = data;
-    report({ step: name, ...data });
+    await report({ step: name, ...data });
     log(`${name} ${JSON.stringify(data)}`);
   };
 
   try {
     // 1. init
+    beginPhase("init");
     let t0 = performance.now();
     const info = await init();
-    step("init", {
+    await step("init", {
       ms: Math.round(performance.now() - t0),
       version: info.version,
       cached: info.cached,
       modelsDir: info.modelsDir,
+      perfProfile: profileName,
+      perfBudget: { maxMedianMs: perf.maxMedianMs, minFps: perf.minFps },
       models: info.models.map((m) => `${m.name}:${m.cached ? "cached" : m.error}`),
     });
 
     // 2. model: local-only first → must be MISSING on a fresh cache, then download
+    beginPhase("ensure_model");
     t0 = performance.now();
     let missingCode = "none";
     try {
@@ -78,7 +144,7 @@ export async function runProbe() {
       name: "hand_landmarker",
       force: false,
     });
-    step("ensure_model", {
+    await step("ensure_model", {
       missingBefore: missingCode,
       status: status.status,
       source: status.source,
@@ -90,21 +156,25 @@ export async function runProbe() {
     });
 
     // 3. task + warm-up
+    beginPhase("create_task");
     t0 = performance.now();
     const task: Task<"hand_landmarker"> = await createTask("hand_landmarker", {
       numHands: 2,
       minHandDetectionConfidence: 0.4,
       minHandPresenceConfidence: 0.4,
       minTrackingConfidence: 0.4,
+      ...(requestedDelegate ? { delegate: requestedDelegate } : {}),
     });
-    step("create_task", {
+    await step("create_task", {
       delegate: task.delegate,
+      requestedDelegate: requestedDelegate ?? "plugin default (GPU)",
       numHands: task.numHands,
       warmupMs: task.warmupMs,
       totalMs: Math.round(performance.now() - t0),
     });
 
     // 4. static frames
+    beginPhase("static");
     const bmp = await handBitmap();
     const first = await processFrame(task.id, bmp);
     const lat: number[] = [];
@@ -114,7 +184,7 @@ export async function runProbe() {
       lat.push(performance.now() - t);
     }
     const h0 = first.hands[0];
-    step("static", {
+    await step("static", {
       hands: first.hands.length,
       landmarksPerHand: h0?.landmarks.length ?? 0,
       handedness: h0?.handedness,
@@ -133,6 +203,7 @@ export async function runProbe() {
     draw(bmp, bmp.width, bmp.height, first);
 
     // 5. stream from a synthetic <video> (canvas.captureStream), no camera needed
+    beginPhase("stream");
     const src = document.createElement("canvas");
     src.width = 640; src.height = 480;
     const sctx = src.getContext("2d")!;
@@ -189,7 +260,7 @@ export async function runProbe() {
     const stopped = stopStream(task.id);
     const framesAfterStop = frames;
     await new Promise((res) => setTimeout(res, 300));
-    step("stream", {
+    await step("stream", {
       source: sourceKind,
       played,
       seconds: +(streamMs / 1000).toFixed(1),
@@ -206,6 +277,7 @@ export async function runProbe() {
     });
 
     // 6. gesture: local-only must be MISSING first (fresh), then download; runs concurrently with the hand task
+    beginPhase("gesture");
     let gestureMissing = "none";
     try {
       await ensureModel("gesture_recognizer", { download: false });
@@ -214,7 +286,10 @@ export async function runProbe() {
     }
     t0 = performance.now();
     const gs = await ensureModel("gesture_recognizer");
-    const gesture: Task<"gesture_recognizer"> = await createTask("gesture_recognizer", { numHands: 1 });
+    const gesture: Task<"gesture_recognizer"> = await createTask("gesture_recognizer", {
+      numHands: 1,
+      ...(requestedDelegate ? { delegate: requestedDelegate } : {}),
+    });
     const gr = await processFrame(gesture, bmp);
     const hr = await processFrame(task.id, bmp); // hand task still alive alongside gesture task
     const gr2 = await processFrame(gesture, bmp); // and gesture still answers afterwards
@@ -225,7 +300,7 @@ export async function runProbe() {
       const afterRemove = await listModels();
       const redownload = await ensureModel("gesture_recognizer");
       const afterRedownload = await listModels();
-      step("models", {
+      await step("models", {
         before: before.map((m) => `${m.name}:${m.cached}`),
         removed: removed.removed,
         afterRemove: afterRemove.map((m) => `${m.name}:${m.error}`),
@@ -234,10 +309,11 @@ export async function runProbe() {
       });
     }
 
-    step("gesture", {
+    await step("gesture", {
       missingBefore: gestureMissing,
       status: gs.status,
       delegate: gesture.delegate,
+      requestedDelegate: requestedDelegate ?? "plugin default (GPU)",
       warmupMs: gesture.warmupMs,
       ensureMs: Math.round(performance.now() - t0),
       gestures: gr.gestures.map((g) => `${g.categoryName}:${g.score.toFixed(2)}@${g.handIndex}`),
@@ -247,6 +323,7 @@ export async function runProbe() {
     });
 
     // 7. lifecycle: unknown model, closed task, close twice, dispose
+    beginPhase("lifecycle");
     let unknownCode = "none";
     try {
       await invoke("plugin:mediapipe|ensure_model", { name: "face_detector" });
@@ -274,7 +351,7 @@ export async function runProbe() {
       disposedCode = toMediaPipeError(e).code;
     }
     const afterDispose = await invoke<{ cached: string[] }>("plugin:mediapipe|init").then((i) => i.cached);
-    step("lifecycle", {
+    await step("lifecycle", {
       unknownModel: unknownCode,
       closedTask: closedCode,
       closedStream: closedStreamCode,
@@ -287,8 +364,8 @@ export async function runProbe() {
     const pass =
       S.static.landmarksPerHand === 21 &&
       S.static.hands >= 1 &&
-      S.static.medianMs < 25 &&
-      Math.max(S.stream.fpsFirstHalf, S.stream.fpsSecondHalf) >= 25 &&
+      S.static.medianMs < perf.maxMedianMs &&
+      Math.max(S.stream.fpsFirstHalf, S.stream.fpsSecondHalf) >= perf.minFps &&
       S.stream.framesAfterStop === 0 &&
       S.stream.stopReturned === true &&
       S.gesture.gestures.length > 0 &&
@@ -307,12 +384,30 @@ export async function runProbe() {
       S.lifecycle.closedTask === ErrorCodes.TASK_CLOSED &&
       S.lifecycle.closedStream === ErrorCodes.TASK_CLOSED &&
       S.lifecycle.afterDispose === ErrorCodes.TASK_CLOSED &&
-      S.lifecycle.unknownModel === ErrorCodes.UNKNOWN_MODEL;
-    report(`PROBE_RESULT ${pass ? "PASS" : "FAIL"} ${JSON.stringify(steps)}`);
+      S.lifecycle.unknownModel === ErrorCodes.UNKNOWN_MODEL &&
+      // When a delegate is forced, the task must really use it: the GPU
+      // delegate is not usable on every platform (headless WebKitGTK), and a
+      // silent fallback would hide that.
+      (requestedDelegate === undefined ||
+        (S.create_task.delegate === requestedDelegate &&
+          S.gesture.delegate === requestedDelegate));
+    await report(`PROBE_RESULT ${pass ? "PASS" : "FAIL"} ${JSON.stringify(steps)}`);
     log(`PROBE_RESULT ${pass ? "PASS" : "FAIL"}`);
   } catch (e) {
     const err = toMediaPipeError(e);
-    report(`PROBE_RESULT FAIL at step '${current}': ${String(err)} ${(err as Error).stack ?? ""}`);
+    // Single line, no stack: the harness parses this line to decide
+    // PASS/FAIL and to tell "model missing" from "assertion failed".
+    await report(`PROBE_RESULT FAIL at step '${current}': ${String(err)}`);
+    // Machine-readable detail (steps collected so far + the failing step).
+    await report(
+      `PROBE_DETAIL ${JSON.stringify({
+        step: current,
+        code: err.code,
+        message: err.message,
+        stack: (err as Error).stack ?? "",
+        steps,
+      })}`,
+    );
     log(`PROBE_RESULT FAIL ${String(err)}`);
   }
 }
