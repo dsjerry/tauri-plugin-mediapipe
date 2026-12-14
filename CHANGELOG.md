@@ -26,7 +26,9 @@ Nothing yet.
 ## [1.0.0-rc.1] — 2026-12-14
 
 **This is a release candidate.** It is published to crates.io and to npm
-(npm dist-tag `next`); `latest` still points at `0.1.0-alpha.3`. The publish
+(npm dist-tag `next`); `latest` still points at `0.1.0-alpha.3`. The GitHub
+Release is https://github.com/dsjerry/tauri-plugin-mediapipe/releases/tag/v1.0.0-rc.1
+(pre-release, with the two `.task` model assets attached). The publish
 itself runs from `.github/workflows/release.yml` with OIDC — crates.io
 *Trusted Publishing* and the npm *Trusted Publisher* — so no registry token
 is involved.

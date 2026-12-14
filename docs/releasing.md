@@ -164,9 +164,27 @@ Rules that bite:
   OIDC tokens only exist inside the workflow run. A local `cargo publish` /
   `npm publish` still needs a classic API token; keep it as a fallback
   (see *Manual publish fallback* below).
-* crates.io exchanges the GitHub OIDC token for a short-lived publish token;
-  that needs a cargo with Trusted Publishing support (rust-lang/cargo 1.85 or
-  newer). The workflow pins `dtolnay/rust-toolchain@stable`.
+* crates.io exchanges the GitHub OIDC token for a short-lived publish token.
+  **Cargo does not mint that token itself** — the workflow uses the official
+  `rust-lang/crates-io-auth-action@v1`, which exchanges the OIDC token and
+  hands cargo a `CARGO_REGISTRY_TOKEN`. Without the action, cargo only says
+  *"no token found, please run `cargo login`"*.
+* npm's trusted publishing needs **npm >= 11.5.1** — the npm that ships with
+  Node 22 is 10.x and has no OIDC code path at all, so the CLI never even
+  attempts the exchange and fails with `ENEEDAUTH`. The publish job runs on
+  Node 24 and installs npm 11.
+* Both publish jobs check whether the version already exists on the registry
+  and skip it, so re-running a tag cannot fail on *"version already
+  published"*.
+* `npm publish` is **asynchronous**: the CLI prints *"Your package is being
+  processed and may take a few minutes to become available"* and exits 0
+  before the version shows up in the registry. Check it with
+  `npm view tauri-plugin-mediapipe versions` a minute later.
+* If the sigstore step loses its response, the retry creates an attestation
+  the transparency log already has and npm fails with
+  `TLOG_CREATE_ENTRY_ERROR — an equivalent entry already exists`. The fix is
+  to re-run the workflow from a **new commit** (a new attestation), not to
+  re-run the same one.
 
 ---
 
@@ -204,7 +222,16 @@ registries in a state where an installed app silently breaks.
    ```
 
 5. **Create the GitHub Release** for the tag, attach the model assets and
-   their pinned SHA256 values (§7).
+   their pinned SHA256 values (§7). This step is still manual:
+
+   ```sh
+   gh release create v1.0.0-rc.1 --title "1.0.0-rc.1" \
+     --notes-file release-notes.md --prerelease \
+     hand_landmarker.task gesture_recognizer.task
+   ```
+
+   The `.task` files come from the rolling `models` release; check their
+   SHA256 against the pinned values before uploading them.
 6. **Announce**: the changelog section, the release page, and the README
    status line.
 
