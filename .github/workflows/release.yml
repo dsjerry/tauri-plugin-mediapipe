@@ -48,7 +48,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node: 22
+          node-version: 22
           cache: npm
           cache-dependency-path: guest-js/package-lock.json
 
@@ -113,7 +113,11 @@ jobs:
           # `permissions/**` inside the package directory, and cargo's
           # verification build rejects a source tree that changed. The
           # compile check below replaces it.
-          cargo publish --dry-run --no-verify
+          #
+          # `cargo package` (not `cargo publish --dry-run`): the latter exits
+          # with code 1 ("aborting upload due to dry run") and would fail the
+          # step even though the packaging itself succeeded.
+          cargo package --no-verify
           cd target/package/tauri-plugin-mediapipe-*/
           cargo build
 
@@ -166,7 +170,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node: 22
+          node-version: 22
           cache: npm
           cache-dependency-path: guest-js/package-lock.json
 
