@@ -206,20 +206,6 @@ jobs:
           npm install -g npm@11
           npm --version
 
-      - name: Diagnose the npm OIDC exchange
-        run: |
-          set -e
-          url="${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=npm:registry.npmjs.org"
-          curl -s -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$url" > /tmp/id.json
-          id_token="$(jq -r .value /tmp/id.json)"
-          echo "id_token length: ${#id_token}"
-          echo "$id_token" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null \
-            | jq '{aud, repository, repository_owner, workflow_ref, job_workflow_ref, environment, ref}' 2>/dev/null || true
-          echo "--- npm token exchange ---"
-          curl -s -X POST https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/tauri-plugin-mediapipe \
-            -H "Authorization: Bearer $id_token" | head -c 1000
-          echo
-
       - name: Is this version already on npm?
         id: check
         run: |
@@ -236,7 +222,7 @@ jobs:
         working-directory: guest-js
         run: |
           npm ci --no-audit --no-fund
-          npm publish --access public --provenance --tag "${{ needs.verify.outputs.npm_tag }}"
+          npm publish --access public --provenance --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 --tag "${{ needs.verify.outputs.npm_tag }}"
         # No NPM_TOKEN and no registry-url on purpose: npm picks the OIDC
         # token up from the workflow context and checks it against the
         # Trusted Publisher configured on npmjs.com for this package.
