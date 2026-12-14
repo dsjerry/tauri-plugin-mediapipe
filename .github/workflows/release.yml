@@ -157,7 +157,21 @@ jobs:
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
 
+      - name: Is this version already on crates.io?
+        id: check
+        run: |
+          version="${{ needs.verify.outputs.version }}"
+          if curl -s -H "User-Agent: tauri-plugin-mediapipe release check" \
+              "https://crates.io/api/v1/crates/tauri-plugin-mediapipe/versions" \
+            | jq -e --arg v "$version" '.versions[] | select(.num == $v)' > /dev/null; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "$version is already on crates.io - skipping the publish"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish the crate
+        if: steps.check.outputs.published != 'true'
         run: cargo publish --no-verify
         env:
           # crates.io exchanges the GitHub OIDC token for a short-lived
@@ -179,9 +193,18 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: guest-js/package-lock.json
+
+      - name: Use npm 11
+        run: |
+          # npm's trusted publishing (the OIDC token exchange the CLI does
+          # for us) needs npm >= 11.5.1; the npm that ships with Node 22 is
+          # 10.x and has no OIDC code path at all — it would just fail with
+          # "ENEEDAUTH".
+          npm install -g npm@11
+          npm --version
 
       - name: Diagnose the npm OIDC exchange
         run: |
@@ -197,7 +220,19 @@ jobs:
             -H "Authorization: Bearer $id_token" | head -c 1000
           echo
 
+      - name: Is this version already on npm?
+        id: check
+        run: |
+          version="${{ needs.verify.outputs.version }}"
+          if npm view "tauri-plugin-mediapipe@$version" version > /dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "$version is already on npm - skipping the publish"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish the npm package
+        if: steps.check.outputs.published != 'true'
         working-directory: guest-js
         run: |
           npm ci --no-audit --no-fund
