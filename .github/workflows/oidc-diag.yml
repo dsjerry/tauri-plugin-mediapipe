@@ -1,0 +1,37 @@
+name: OIDC diagnostic (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  diag:
+    name: Diagnose the npm OIDC exchange
+    runs-on: ubuntu-latest
+    steps:
+      - name: Show the OIDC environment
+        run: |
+          echo "id-token request url set : ${ACTIONS_ID_TOKEN_REQUEST_URL:+yes}"
+          echo "id-token request token set: ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:+yes}"
+          echo "GITHUB_REPOSITORY   = $GITHUB_REPOSITORY"
+          echo "GITHUB_WORKFLOW     = $GITHUB_WORKFLOW"
+          echo "GITHUB_WORKFLOW_REF = $GITHUB_WORKFLOW_REF"
+          echo "GITHUB_REF          = $GITHUB_REF"
+          echo "GITHUB_ENVIRONMENT  = ${GITHUB_ENVIRONMENT:-<none>}"
+
+      - name: Request an id token and exchange it at npm
+        run: |
+          set -e
+          url="${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=npm:registry.npmjs.org"
+          curl -s -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$url" > /tmp/id.json
+          id_token="$(jq -r .value /tmp/id.json)"
+          echo "id_token length: ${#id_token}"
+          echo "--- claims ---"
+          echo "$id_token" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq '{iss, aud, repository, repository_owner, workflow, workflow_ref, job_workflow_ref, environment, ref, sha}' 2>/dev/null || true
+          echo "--- npm token exchange ---"
+          curl -s -X POST https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/tauri-plugin-mediapipe \
+            -H "Authorization: Bearer $id_token" | head -c 2000
+          echo
