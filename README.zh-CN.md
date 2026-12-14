@@ -1,13 +1,13 @@
 # tauri-plugin-mediapipe
 
-[![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange)](./docs/adr-0001-engine-path.md)
+[![Status: release candidate](https://img.shields.io/badge/status-release--candidate-orange)](./docs/releasing.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
 **给 [Tauri v2](https://v2.tauri.app) 用的 MediaPipe 手部关键点 & 手势识别插件 —— WASM 接线、模型分发、任务生命周期全都替你做好。**
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **当前状态：pre-alpha。** 本分支目标版本为 `0.1.0-alpha.4`（最近一次发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) 与 [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe) 的是 `0.1.0-alpha.3`）。已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。Windows 与 Linux **尚未测试**。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
+> **当前状态：发布候选版（`1.0.0-rc.1`）。** `1.0.0-rc.1` 已发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe)，npm 侧发布在 **`next`** dist-tag 下；`latest` 仍指向 `0.1.0-alpha.3`。变更日志见 [CHANGELOG.md](./CHANGELOG.md)，冻结的 API 清单见 [docs/api-stability.md](./docs/api-stability.md)，发布流程见 [docs/releasing.md](./docs/releasing.md)。已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。Windows 与 Linux **尚未验证** —— 现在 CI 会在这两个平台跑同一个验收探针，但还没有观察到实际运行结果（见 [docs/e2e-probe.md](./docs/e2e-probe.md)）。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
 
 ## 为什么做这个
 
@@ -38,6 +38,10 @@
 ```bash
 cargo add tauri-plugin-mediapipe                # Rust 半边：插件入口、权限、模型下载与缓存
 npm  install tauri-plugin-mediapipe@alpha       # JS 半边：你直接调用的 API，外加 MediaPipe WASM 引擎
+
+# 1.0.0-rc.1 发布候选版（发布在 `next` dist-tag 下）：
+cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1
+npm  install tauri-plugin-mediapipe@next
 
 # 或者跟 main 走、不用已发布的 alpha：
 cargo add --git https://github.com/dsjerry/tauri-plugin-mediapipe tauri-plugin-mediapipe
@@ -199,8 +203,10 @@ await downloadModel("hand_landmarker", {
 | 平台 | WebView | 说明 |
 |---|---|---|
 | macOS | WKWebView | **已验证** —— 640×480 静态帧 17–20ms，视频流 65fps，Apple Silicon |
-| Windows | WebView2（Chromium） | 尚未测试（预期是最省事的平台） |
-| Linux | WebKitGTK | 尚未测试；npm 包同时带 SIMD 与 no-SIMD 两套 WASM，不支持 WebAssembly SIMD 的 WebView 也能启动（GPU 可能回退 CPU） |
+| Windows | WebView2（Chromium） | 尚未验证（预期是最省事的平台）；CI 探针以 CPU delegate 无头运行 |
+| Linux | WebKitGTK | 尚未验证；npm 包同时带 SIMD 与 no-SIMD 两套 WASM，不支持 WebAssembly SIMD 的 WebView 也能启动（GPU 可能回退 CPU）。CI 探针在 Xvfb 下以 CPU delegate 运行 |
+
+平台结论背后是 [`examples/hand-demo`](./examples/hand-demo) 里的验收探针 —— 覆盖范围、自行运行方式、以及仍未验证的部分见 [docs/e2e-probe.md](./docs/e2e-probe.md)。
 
 npm 包里同时包含 `vision_wasm_internal.*` 与 `vision_wasm_nosimd_internal.*`；`init()` 会探测 WebAssembly SIMD 并选用匹配的一版。如果你把运行时放到自己的 CDN，可以用 `{ wasmBasePath }` 指过去。
 
@@ -246,7 +252,11 @@ cd examples/hand-demo && npm install
 npm run tauri dev                            # 交互式 demo：静态图 → 视频流 → 手势
 MP_PROBE=1 npm run tauri dev                 # 自动化验收，最后输出 PROBE_RESULT PASS/FAIL
 MP_PROBE=1 MP_PROBE_MODELS=1 npm run tauri dev  # 额外验证删除 + 重新下载（需要联网）
+
+node examples/hand-demo/scripts/run-probe.mjs   # 同一次验收，一行命令跑完
 ```
+
+`run-probe.mjs` 也是 CI 用的入口：负责安装、构建、跑探针，并把 `PROBE_RESULT` 那一行换算成退出码（0 = PASS，1 = FAIL，2 = 跑不起来，3 = 模型/引擎不可用）。在 Linux 上它会自动套上 `xvfb-run` + `dbus-run-session`。细节见 [docs/e2e-probe.md](./docs/e2e-probe.md)。
 
 示例通过 `path` / `file:` 直接引用仓库里的两个半边，不需要先发布。决策记录在 [`docs/`](./docs)，支撑决策的探针代码在 [`spike/`](./spike/README.md)。
 

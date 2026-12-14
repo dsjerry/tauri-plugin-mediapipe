@@ -47,6 +47,9 @@ import type {
 } from "./types.js";
 
 export { ErrorCodes, MediaPipeError, toMediaPipeError };
+// The error-code union is part of the public surface: without it, callers
+// would have to spell out `typeof ErrorCodes[keyof typeof ErrorCodes]`.
+export type { ErrorCode } from "./errors.js";
 export type * from "./types.js";
 
 function assertReady(): void {

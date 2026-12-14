@@ -1,13 +1,13 @@
 # tauri-plugin-mediapipe
 
-[![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange)](./docs/adr-0001-engine-path.md)
+[![Status: release candidate](https://img.shields.io/badge/status-release--candidate-orange)](./docs/releasing.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
 **MediaPipe hand landmarks & gesture recognition for [Tauri v2](https://v2.tauri.app) — with the WASM wiring, model distribution and task lifecycle done for you.**
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **Status: pre-alpha.** This tree targets `0.1.0-alpha.4` (the last published build is `0.1.0-alpha.3` on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and [npm](https://www.npmjs.com/package/tauri-plugin-mediapipe)). Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. Windows and Linux are **not yet tested**. Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
+> **Status: release candidate (`1.0.0-rc.1`).** `1.0.0-rc.1` is published to [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and to npm under the **`next`** dist-tag; `latest` still points at `0.1.0-alpha.3`. Release notes: [CHANGELOG.md](./CHANGELOG.md) · frozen API surface: [docs/api-stability.md](./docs/api-stability.md) · release process: [docs/releasing.md](./docs/releasing.md). Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. Windows and Linux are **not yet verified** — a CI workflow now runs the same acceptance probe on both, but no run on those platforms has been observed yet (see [docs/e2e-probe.md](./docs/e2e-probe.md)). Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
 
 ## Why
 
@@ -38,6 +38,10 @@ Like every Tauri v2 plugin this ships as a **Rust crate + an npm package with th
 ```bash
 cargo add tauri-plugin-mediapipe                # Rust half: plugin entry, permissions, model download & cache
 npm  install tauri-plugin-mediapipe@alpha       # JS half:   the API you call, plus the MediaPipe WASM engine
+
+# the 1.0.0-rc.1 release candidate (published under the `next` dist-tag):
+cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1
+npm  install tauri-plugin-mediapipe@next
 
 # or track main instead of the published alpha:
 cargo add --git https://github.com/dsjerry/tauri-plugin-mediapipe tauri-plugin-mediapipe
@@ -206,8 +210,10 @@ All rejections are `MediaPipeError` instances with `.code`; `toMediaPipeError(e)
 | Platform | WebView | Notes |
 |---|---|---|
 | macOS | WKWebView | **Verified** — 17–20 ms per 640×480 static frame, 65 fps stream, Apple Silicon |
-| Windows | WebView2 (Chromium) | Not yet tested (expected to be the easiest platform) |
-| Linux | WebKitGTK | Not yet tested; the package ships both SIMD and no-SIMD WASM builds, so a WebView without WebAssembly SIMD still starts (GPU may fall back to CPU) |
+| Windows | WebView2 (Chromium) | Not yet verified (expected to be the easiest platform); the CI probe runs it headlessly with the CPU delegate |
+| Linux | WebKitGTK | Not yet verified; the package ships both SIMD and no-SIMD WASM builds, so a WebView without WebAssembly SIMD still starts (GPU may fall back to CPU). The CI probe runs it under Xvfb with the CPU delegate |
+
+Platform claims are backed by the acceptance probe in [`examples/hand-demo`](./examples/hand-demo) — see [docs/e2e-probe.md](./docs/e2e-probe.md) for what it covers, how to run it yourself, and what is still unverified.
 
 The npm package contains both `vision_wasm_internal.*` and `vision_wasm_nosimd_internal.*`; `init()` probes WebAssembly SIMD and points MediaPipe at the matching build. Pass `{ wasmBasePath }` if you serve the runtime from your own CDN instead of the copy inside the package.
 
@@ -253,7 +259,11 @@ cd examples/hand-demo && npm install
 npm run tauri dev                            # interactive demo: image → stream → gesture
 MP_PROBE=1 npm run tauri dev                 # automated acceptance run; ends with PROBE_RESULT PASS/FAIL
 MP_PROBE=1 MP_PROBE_MODELS=1 npm run tauri dev  # also delete+re-download a model (needs network)
+
+node examples/hand-demo/scripts/run-probe.mjs   # the same acceptance run as one command
 ```
+
+`run-probe.mjs` is the entry point CI uses too: it installs, builds, runs the probe and turns the `PROBE_RESULT` line into an exit code (0 = PASS, 1 = FAIL, 2 = harness error, 3 = model/engine unavailable). On Linux it wraps the app in `xvfb-run` + `dbus-run-session` automatically. Full details: [docs/e2e-probe.md](./docs/e2e-probe.md).
 
 The example links both halves from the repo (`path` / `file:`), so nothing needs publishing first. Decision records live in [`docs/`](./docs); the engine-path probes behind them in [`spike/`](./spike/README.md).
 

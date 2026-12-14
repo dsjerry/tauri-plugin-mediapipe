@@ -1,0 +1,226 @@
+# Changelog
+
+All notable changes to `tauri-plugin-mediapipe` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
+with npm-style pre-release tags (`1.0.0-rc.1`).
+
+`tauri-plugin-mediapipe` is published as **two halves that always carry the same
+version string**:
+
+| Half | File | Registry |
+| --- | --- | --- |
+| Rust crate `tauri-plugin-mediapipe` | `Cargo.toml` (`[package] version`) | crates.io |
+| npm package `tauri-plugin-mediapipe` | `guest-js/package.json` (`version`) | npm |
+
+`cargo test` runs `tests/version_sync.rs`, which fails if the two versions ever
+drift apart. See [`docs/releasing.md`](./docs/releasing.md) for the release
+checklist and [`docs/api-stability.md`](./docs/api-stability.md) for the frozen
+public surface.
+
+## [Unreleased]
+
+Nothing yet.
+
+## [1.0.0-rc.1] — 2026-12-14
+
+**This is a release candidate.** It is published to crates.io and to npm
+(npm dist-tag `next`); `latest` still points at `0.1.0-alpha.3`. The publish
+itself runs from `.github/workflows/release.yml` with OIDC — crates.io
+*Trusted Publishing* and the npm *Trusted Publisher* — so no registry token
+is involved.
+
+### Added
+
+- `.github/workflows/release.yml`: a tag-driven release workflow that publishes
+  both halves from GitHub Actions with **OIDC** — crates.io *Trusted
+  Publishing* and the npm *Trusted Publisher* — so no `CARGO_REGISTRY_TOKEN`
+  or `NPM_TOKEN` secret is needed. A `verify` job refuses to publish when the
+  tag does not match the version, when the two halves disagree, or when any
+  check fails; the npm dist-tag is chosen automatically (`next` for a
+  pre-release, `latest` for a final version). The registry-side configuration
+  (owner, repository, workflow filename, environment) is documented in
+  [`docs/releasing.md`](./docs/releasing.md).
+- Public API freeze: the npm exports, the `MP_*` error codes, the permission
+  identifiers and the Rust command names are frozen as of this release
+  candidate. The full inventory — with a *frozen* / *experimental* / *internal*
+  marker per item — lives in [`docs/api-stability.md`](./docs/api-stability.md).
+- [`docs/api-stability.md`](./docs/api-stability.md): the frozen 1.0 public
+  surface, plus an explicit list of what is deliberately **not** in 1.0
+  (training / custom models, AI Edge LLM inference, non-Tauri web builds,
+  camera capture).
+- [`docs/releasing.md`](./docs/releasing.md): the release checklist, the order
+  of operations for publishing the npm package and the crates.io crate, how to
+  keep the two versions identical, how to regenerate the permission schemas and
+  the model table, how to attach the pinned `.task` SHA256 values to the GitHub
+  Release, and the rollback procedure for a broken release.
+- [`CHANGELOG.md`](./CHANGELOG.md): this file, reconstructing the alpha line
+  from the git history.
+- `tests/version_sync.rs`: an offline integration test (no network access)
+  asserting that the `Cargo.toml` `[package] version` and the
+  `guest-js/package.json` `version` are the same string, that both match the
+  compiled crate version, and that the two packages keep the same name. It is
+  picked up by plain `cargo test` and therefore runs in the existing CI job.
+- `guest-js/scripts/check-version.mjs`: a Node-only twin of the Rust test, for
+  contributors who cannot run `cargo`. It reads both files from the working
+  tree and needs no network access.
+- A real end-to-end acceptance probe in CI: `.github/workflows/e2e.yml` runs
+  the existing probe (the same code the README calls "verified on macOS") on
+  `ubuntu-latest` and `windows-latest`. The verdict comes from the
+  `PROBE_RESULT` line only — a missing line is a failure, never a pass.
+  `examples/hand-demo/scripts/run-probe.mjs` is the single entry point for CI
+  and for humans, with stable exit codes (0 = PASS, 1 = FAIL, 2 = harness
+  error, 3 = model/engine unavailable). See [`docs/e2e-probe.md`](./docs/e2e-probe.md).
+- [`docs/e2e-probe.md`](./docs/e2e-probe.md): what the probe covers, how to run
+  it locally on macOS / Linux / Windows, how to make it hermetic (offline),
+  the per-platform limitations, and an explicit list of what is still
+  unverified.
+- The **`ErrorCode` type is now exported from the package root**
+  (`export type { ErrorCode } from "./errors.js";`). It used to be reachable
+  only indirectly, as `typeof ErrorCodes[keyof typeof ErrorCodes]` or
+  `MediaPipeError["code"]`. The export is type-only — the 14 runtime exports
+  are unchanged. Two guards keep it from being dropped again:
+  `guest-js/test/types/export-surface.ts` (a `tsc --noEmit` fixture that
+  fails to compile without the export, wired into `npm test` through the new
+  `npm run check:types` script) and `guest-js/test/errorcode.test.mjs`
+  (asserts the generated `dist/index.d.ts` re-exports `ErrorCode` and that
+  the runtime export list is still exactly the 14 frozen ones).
+
+### Changed
+
+- Version bumped from `0.1.0-alpha.4` to `1.0.0-rc.1` in **both**
+  `Cargo.toml` and `guest-js/package.json`. The two strings are identical, as
+  required by the dual-package layout. `guest-js/package-lock.json` was
+  refreshed with `npm install --package-lock-only` and records the same
+  version.
+- The status of the project moved from *pre-alpha* to *release candidate*. The
+  plugin is feature-complete and its API is frozen; what is still missing is
+  published-artifact evidence on Windows and Linux (macOS is the platform that
+  was verified during development).
+
+### Removed
+
+- Nothing. The alpha API is preserved; see the *Breaking changes* note below.
+
+### Breaking changes
+
+- None relative to `0.1.0-alpha.4`. The API that the alphas exposed is the API
+  that is frozen for 1.0. The only deliberate behaviour change of the alpha
+  line happened in `0.1.0-alpha.4` and is listed under that release.
+
+### Known gaps (not in 1.0)
+
+- The crate on crates.io carries no `permissions/schemas/schema.json`: the
+  schema is generated by `build.rs` and excluded from the package, so IDE
+  capability autocompletion does not work for the published crate.
+- Windows and Linux have no platform-verification evidence yet; the CI jobs
+  exist and run the probe there, but no run on those platforms has been
+  observed yet. The release decision must not claim those platforms as
+  verified until that evidence is in.
+- The README files were updated to the release-candidate status and version in
+  this change; they still need the model table regenerated from
+  `src/models.rs` if the model set changes before the tag is cut.
+
+## [0.1.0-alpha.4] — 2026-12-11
+
+Reconstructed from `git log` (commit `36bc25c`). **Not published** — the alpha
+line stopped at `0.1.0-alpha.3` on the registries; `0.1.0-alpha.4` was the
+version carried by the working tree.
+
+### Added
+
+- Rust commands `list_models` and `remove_model`, plus the `force` argument on
+  `download_model`. Both new commands get autogenerated permissions
+  (`allow-list-models` / `deny-list-models`, `allow-remove-model` /
+  `deny-remove-model`) and are part of the `mediapipe:default` permission set.
+- npm exports `downloadModel()`, `listModels()` and `removeModel()`.
+- New error codes `MP_STREAM_RUNNING` and `MP_INVALID_ARGUMENT`.
+- `Task.numHands` and the `models` manifest on `InitInfo`; `ModelEntry` now
+  carries the SHA256, the expected size and the actual size of a cached model.
+- Both WASM builds (SIMD and no-SIMD) ship inside the npm package, with a
+  SIMD probe at `init()` time.
+- 22 guest-js unit tests and 12 Rust tests.
+
+### Changed
+
+- Tauri payloads are serialized as `camelCase`, so `init().modelsDir` and
+  `listModels()` now match the TypeScript types.
+- SHA256 verification is cached per process and keyed by a tamper-evident
+  stamp (size + mtime + kernel change time + inode / Windows change time): an
+  unchanged model is hashed at most once, and a same-size rewrite with a
+  rolled-back `mtime` is no longer served as verified.
+- `read_model` reads the file once and hashes the buffer instead of hashing
+  and re-reading; the guest side caches model bytes per model.
+- Concurrent downloads of the same model are single-flighted and write through
+  unique temp files plus an atomic rename.
+- A failed `init()` is retryable instead of poisoning every later call.
+
+### Breaking changes
+
+- `processFrame()` on a task that is streaming now rejects with
+  `MP_STREAM_RUNNING` instead of silently switching the task back to IMAGE
+  mode. Call `stopStream()` first.
+- `MP_MODEL_CORRUPT` is now also raised for a size mismatch, not only for a
+  digest mismatch.
+- The `mediapipe:default` permission set grew `allow-list-models` and
+  `allow-remove-model`.
+
+## [0.1.0-alpha.3] — 2026-12-03
+
+Commit `ee00060` (tagged `v0.1.0-alpha.3`).
+
+### Fixed
+
+- npm packaging: keep a single README at the package root, so the registry
+  page shows the intended text.
+
+## [0.1.0-alpha.2] — 2026-12-03
+
+Commit `3c1c410`. The `v0.1.0-alpha.2` tag was never pushed — only
+`v0.1.0-alpha.3` exists as a tag in this repository.
+
+### Added
+
+- A dedicated README inside the npm package directory — npm only reads the
+  README at the package root, so the package needed its own copy.
+
+### Changed
+
+- `repository.url` in `guest-js/package.json` normalized so `npm publish` stops
+  warning about it.
+
+## [0.1.0-alpha.1] — 2026-12-02
+
+Commit `f0c8f7f` — the first implementation of the plugin. The
+`v0.1.0-alpha.1` tag was never pushed — only `v0.1.0-alpha.3` exists as a tag
+in this repository.
+
+### Added
+
+- Rust crate half: the commands `init`, `ensure_model`, `download_model` and
+  `read_model`; the model cache under the app data dir; SHA256-verified,
+  atomic writes; the download order *local copy → this repository's GitHub
+  Releases → the official MediaPipe bucket*.
+- npm (`guest-js`) half: the exports `init`, `ensureModel`, `createTask`,
+  `processFrame`, `startStream`, `stopStream`, `closeTask` and `dispose`; the
+  `MP_*` error codes; the GPU→CPU delegate fallback; the warm-up frame; the
+  latest-frame-only stream loop. The MediaPipe WASM runtime ships inside the
+  package.
+- Permissions: `mediapipe:default` (offline: init, ensure-model, read-model)
+  and the `mediapipe:allow-download` / `mediapipe:deny-download` aliases.
+- Example app `examples/hand-demo` with a `?probe=1` acceptance run.
+- CI on Linux, Windows and macOS.
+
+### Notes
+
+- Verified end to end on macOS (Apple Silicon, WKWebView): 21 landmarks per
+  hand, 17–20 ms per static frame, ~65 fps on a video stream. Windows and
+  Linux were not tested at this point either.
+
+[Unreleased]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v1.0.0-rc.1...HEAD
+[1.0.0-rc.1]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v0.1.0-alpha.3...v1.0.0-rc.1
+[0.1.0-alpha.4]: https://github.com/dsjerry/tauri-plugin-mediapipe/commit/36bc25c
+[0.1.0-alpha.3]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
+[0.1.0-alpha.2]: https://github.com/dsjerry/tauri-plugin-mediapipe/commit/3c1c410
+[0.1.0-alpha.1]: https://github.com/dsjerry/tauri-plugin-mediapipe/commit/f0c8f7f

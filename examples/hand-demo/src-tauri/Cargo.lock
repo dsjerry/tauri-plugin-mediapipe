@@ -3288,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-mediapipe"
-version = "0.1.0-alpha.4"
+version = "1.0.0-rc.1"
 dependencies = [
  "serde",
  "sha2 0.10.9",
