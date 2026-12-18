@@ -11,10 +11,10 @@
 use std::{
     collections::HashMap,
     fs,
-    io::Read,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use sha2::{Digest, Sha256};
@@ -90,17 +90,31 @@ struct Stamp {
     ino: u64,
 }
 
-/// Verification results keyed by path → stamp. An unchanged file is hashed at
-/// most once per process; `write_atomic` / `remove_cached` invalidate entries.
-fn verified_cache() -> &'static Mutex<HashMap<PathBuf, Stamp>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Stamp>>> = OnceLock::new();
+/// One memoized verification: the file state (`stamp`) plus the manifest it
+/// was verified against. Binding the manifest hash/size means a future manifest
+/// edit for the same file name can never reuse an older "verified" verdict.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct CacheEntry {
+    sha256: &'static str,
+    size: u64,
+    stamp: Stamp,
+}
+
+/// Verification results keyed by path. An unchanged file is hashed at most
+/// once per process; `write_atomic` / `remove_cached` invalidate entries.
+fn verified_cache() -> &'static Mutex<HashMap<PathBuf, CacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CacheEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn file_stamp(path: &Path) -> MpResult<Stamp> {
-    let meta =
-        fs::metadata(path).map_err(|e| MpError::io(format!("stat {}: {e}", path.display())))?;
-    Ok(stamp_of(path, &meta))
+/// Stats `path`; `Ok(None)` means the file does not exist (`NotFound`), so
+/// callers can map that to `MP_MODEL_MISSING` without a racy `exists()` check.
+fn file_stamp(path: &Path) -> MpResult<Option<Stamp>> {
+    match fs::metadata(path) {
+        Ok(meta) => Ok(Some(stamp_of(path, &meta))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(MpError::io(format!("stat {}: {e}", path.display()))),
+    }
 }
 
 /// The Windows change time (`FILE_BASIC_INFO.ChangeTime`): it is maintained by
@@ -174,16 +188,28 @@ fn stamp_of(_path: &Path, meta: &fs::Metadata) -> Stamp {
     }
 }
 
-fn cache_get(path: &Path, stamp: Stamp) -> bool {
+fn cache_get(path: &Path, sha256: &'static str, size: u64, stamp: Stamp) -> bool {
+    let expected = CacheEntry {
+        sha256,
+        size,
+        stamp,
+    };
     verified_cache()
         .lock()
-        .map(|c| c.get(path) == Some(&stamp))
+        .map(|c| c.get(path) == Some(&expected))
         .unwrap_or(false)
 }
 
-fn cache_put(path: &Path, stamp: Stamp) {
+fn cache_put(path: &Path, sha256: &'static str, size: u64, stamp: Stamp) {
     if let Ok(mut c) = verified_cache().lock() {
-        c.insert(path.to_path_buf(), stamp);
+        c.insert(
+            path.to_path_buf(),
+            CacheEntry {
+                sha256,
+                size,
+                stamp,
+            },
+        );
     }
 }
 
@@ -231,8 +257,8 @@ fn check_digest(digest: &str, info: &ModelInfo) -> MpResult<()> {
 /// `info.size` check rejects wrong-sized files before hashing, and a file whose
 /// `(size, mtime)` stamp was verified before is not hashed again.
 pub fn verify_file(path: &Path, info: &ModelInfo) -> MpResult<()> {
-    let stamp = file_stamp(path)?;
-    if cache_get(path, stamp) {
+    let stamp = file_stamp(path)?.ok_or_else(|| missing(info))?;
+    if cache_get(path, info.sha256, info.size, stamp) {
         return Ok(());
     }
     if stamp.len != info.size {
@@ -244,12 +270,18 @@ pub fn verify_file(path: &Path, info: &ModelInfo) -> MpResult<()> {
     std::io::copy(&mut f, &mut hasher)
         .map_err(|e| MpError::io(format!("read {}: {e}", path.display())))?;
     check_digest(&hex(&hasher.finalize()), info)?;
-    cache_put(path, stamp);
+    cache_put(path, info.sha256, info.size, stamp);
     Ok(())
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(DIGITS[(b >> 4) as usize] as char);
+        out.push(DIGITS[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -265,16 +297,64 @@ fn sources(info: &ModelInfo) -> Vec<(&'static str, String)> {
     ]
 }
 
+#[derive(Debug)]
 pub struct DownloadOutcome {
     pub bytes: Vec<u8>,
     pub source: &'static str,
 }
 
+/// Transient failures (connect/read errors, HTTP 5xx) are retried once; a 4xx
+/// or a checksum mismatch is final for that source.
+const MAX_ATTEMPTS: usize = 2;
+const RETRY_BACKOFF: Duration = Duration::from_millis(300);
+/// Extra bytes tolerated in a declared `Content-Length` before rejecting a
+/// source outright. The body itself is still capped at the manifest size.
+const MAX_SIZE_SLACK: u64 = 64 * 1024;
+/// Minimum wall-clock budget for one source, independent of manifest size.
+const DOWNLOAD_FLOOR_SECS: u64 = 60;
+
+struct FetchFailure {
+    message: String,
+    retryable: bool,
+}
+
+impl FetchFailure {
+    fn permanent(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: false,
+        }
+    }
+
+    fn transient(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: true,
+        }
+    }
+}
+
+/// Overall deadline for one source, scaled from the expected file size with a
+/// 60 s floor, so a trickling server cannot hold a worker forever.
+fn download_timeout(size: u64) -> Duration {
+    const BYTES_PER_SEC: u64 = 256 * 1024;
+    Duration::from_secs(DOWNLOAD_FLOOR_SECS.max(size / BYTES_PER_SEC + 1))
+}
+
 /// Downloads with progress callbacks `(received, total)`. Tries each source in
-/// turn; the last error is reported if all of them fail.
+/// turn; every source's failure reason is aggregated into the final error.
 pub fn download(
     info: &ModelInfo,
-    mut on_progress: impl FnMut(u64, u64) + Send,
+    on_progress: impl FnMut(u64, u64) + Send,
+) -> MpResult<DownloadOutcome> {
+    download_with_sources(info, &sources(info), on_progress)
+}
+
+/// Download driver with injectable source list (used by tests).
+fn download_with_sources(
+    info: &ModelInfo,
+    srcs: &[(&'static str, String)],
+    mut on_progress: impl FnMut(u64, u64),
 ) -> MpResult<DownloadOutcome> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
@@ -282,56 +362,111 @@ pub fn download(
         .user_agent("tauri-plugin-mediapipe")
         .build();
 
-    let mut last_err = String::new();
-    for (source, url) in sources(info) {
-        match fetch(&agent, &url, &mut on_progress) {
-            Ok(bytes) => {
-                let digest = hex(&Sha256::digest(&bytes));
-                if digest != info.sha256 {
-                    last_err = format!("{url}: sha256 {digest} does not match manifest");
-                    continue;
+    let mut failures: Vec<String> = Vec::new();
+    for (source, url) in srcs {
+        // One overall budget per source, shared across retries.
+        let deadline = Instant::now() + download_timeout(info.size);
+        let mut failure: Option<FetchFailure> = None;
+        for attempt in 0..MAX_ATTEMPTS {
+            match fetch(&agent, url, info.size, deadline, &mut on_progress) {
+                Ok(bytes) => {
+                    let digest = hex(&Sha256::digest(&bytes));
+                    if digest != info.sha256 {
+                        failure = Some(FetchFailure::permanent(format!(
+                            "{url}: sha256 {digest} does not match manifest"
+                        )));
+                        break;
+                    }
+                    return Ok(DownloadOutcome { bytes, source });
                 }
-                return Ok(DownloadOutcome { bytes, source });
+                Err(e) => {
+                    let retryable = e.retryable;
+                    failure = Some(e);
+                    if !retryable || attempt + 1 >= MAX_ATTEMPTS {
+                        break;
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(RETRY_BACKOFF.min(remaining));
+                }
             }
-            Err(e) => last_err = e,
         }
+        let reason = failure
+            .map(|f| f.message)
+            .unwrap_or_else(|| format!("{url}: download failed"));
+        failures.push(format!("{source}: {reason}"));
     }
-    Err(MpError::new(MODEL_DOWNLOAD_FAILED, last_err))
+
+    Err(MpError::new(MODEL_DOWNLOAD_FAILED, failures.join("; ")))
 }
 
+/// Fetches one URL with a hard size cap and a wall-clock deadline. Never
+/// preallocates more than the manifest size, even if the server announces a
+/// larger `Content-Length`.
 fn fetch(
     agent: &ureq::Agent,
     url: &str,
+    max_size: u64,
+    deadline: Instant,
     on_progress: &mut impl FnMut(u64, u64),
-) -> Result<Vec<u8>, String> {
-    let resp = match agent.get(url).call() {
+) -> Result<Vec<u8>, FetchFailure> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(FetchFailure::permanent(format!(
+            "{url}: download timed out"
+        )));
+    }
+    let resp = match agent.get(url).timeout(remaining).call() {
         Ok(r) => r,
-        Err(ureq::Error::Status(code, _)) => return Err(format!("{url}: HTTP {code}")),
-        Err(e) => return Err(format!("{url}: {e}")),
+        Err(ureq::Error::Status(code, _)) => {
+            let err = if (500..600).contains(&code) {
+                FetchFailure::transient(format!("{url}: HTTP {code}"))
+            } else {
+                FetchFailure::permanent(format!("{url}: HTTP {code}"))
+            };
+            return Err(err);
+        }
+        Err(e) => return Err(FetchFailure::transient(format!("{url}: {e}"))),
     };
     let total = resp
         .header("Content-Length")
-        .and_then(|v| v.parse::<u64>().ok());
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    if let Some(len) = total {
+        if len > max_size.saturating_add(MAX_SIZE_SLACK) {
+            return Err(FetchFailure::permanent(format!(
+                "{url}: response Content-Length {len} exceeds limit of {max_size} bytes"
+            )));
+        }
+    }
+    let capacity = total.unwrap_or(max_size).min(max_size) as usize;
     let mut reader = resp.into_reader();
     let mut buf = vec![0u8; 256 * 1024];
-    let mut out = Vec::with_capacity(total.unwrap_or(info_hint()) as usize);
+    let mut out = Vec::with_capacity(capacity);
     let mut received = 0u64;
     loop {
+        if Instant::now() >= deadline {
+            return Err(FetchFailure::transient(format!(
+                "{url}: download timed out after {received} bytes"
+            )));
+        }
         let n = reader
             .read(&mut buf)
-            .map_err(|e| format!("{url}: read {e}"))?;
+            .map_err(|e| FetchFailure::transient(format!("{url}: read {e}")))?;
         if n == 0 {
             break;
         }
         received += n as u64;
+        if received > max_size {
+            return Err(FetchFailure::permanent(format!(
+                "{url}: response exceeds limit of {max_size} bytes"
+            )));
+        }
         out.extend_from_slice(&buf[..n]);
         on_progress(received, total.unwrap_or(0));
     }
     Ok(out)
-}
-
-fn info_hint() -> u64 {
-    8 * 1024 * 1024
 }
 
 /// Write to a unique `<file>.tmp.<pid>.<nanos>` then rename, so a crash never
@@ -366,21 +501,44 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> MpResult<()> {
     Ok(())
 }
 
+/// Temp files younger than this may belong to an in-flight download and are
+/// left alone by cache cleanup.
+const STALE_TMP_AGE: Duration = Duration::from_secs(60 * 60);
+
+fn is_stale_tmp(path: &Path, now: SystemTime) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    match now.duration_since(modified) {
+        Ok(age) => age >= STALE_TMP_AGE,
+        // A modification time in the future is not something to delete.
+        Err(_) => false,
+    }
+}
+
 /// Removes the cached file (if any) and its verification-cache entry. Also
-/// cleans up temp files left behind by an interrupted download.
+/// cleans up old temp files left behind by an interrupted download; fresh temp
+/// files may belong to a concurrent writer and are preserved.
 pub fn remove_cached(models_dir: &Path, info: &ModelInfo) -> MpResult<bool> {
     let path = local_path(models_dir, info);
     cache_invalidate(&path);
     let removed = match fs::remove_file(&path) {
         Ok(()) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
         Err(e) => return Err(MpError::io(format!("remove {}: {e}", path.display()))),
     };
     if let Ok(entries) = fs::read_dir(models_dir) {
         let prefix = format!("{}.tmp.", info.file);
+        let now = SystemTime::now();
         for entry in entries.flatten() {
             if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                let _ = fs::remove_file(entry.path());
+                let candidate = entry.path();
+                if is_stale_tmp(&candidate, now) {
+                    let _ = fs::remove_file(candidate);
+                }
             }
         }
     }
@@ -390,9 +548,6 @@ pub fn remove_cached(models_dir: &Path, info: &ModelInfo) -> MpResult<bool> {
 /// Local-only resolution: cached file → Ok; missing → MODEL_MISSING; bad hash → MODEL_CORRUPT.
 pub fn resolve_local(models_dir: &Path, info: &ModelInfo) -> MpResult<PathBuf> {
     let path = local_path(models_dir, info);
-    if !path.exists() {
-        return Err(missing(info));
-    }
     verify_file(&path, info)?;
     Ok(path)
 }
@@ -401,33 +556,79 @@ pub fn resolve_local(models_dir: &Path, info: &ModelInfo) -> MpResult<PathBuf> {
 /// buffer instead of reading the file twice. Unchanged files are not re-hashed.
 pub fn read_verified(models_dir: &Path, info: &ModelInfo) -> MpResult<Vec<u8>> {
     let path = local_path(models_dir, info);
-    if !path.exists() {
-        return Err(missing(info));
-    }
-    // Reject a wrong-sized file before pulling it into memory.
-    let before = file_stamp(&path)?;
-    if before.len != info.size {
-        return Err(size_mismatch(info, before.len));
-    }
-    let bytes =
-        fs::read(&path).map_err(|e| MpError::io(format!("read {}: {e}", path.display())))?;
-    // Stamp taken after the read: if the file changed mid-read, the stamp misses
-    // the cache and the buffer is hashed (and rejected) instead of served stale.
-    let stamp = file_stamp(&path)?;
-    if cache_get(&path, stamp) {
+    read_verified_at(&path, info)
+}
+
+fn read_verified_at(path: &Path, info: &ModelInfo) -> MpResult<Vec<u8>> {
+    read_verified_impl(path, info, &mut |p| fs::read(p), &mut |p| file_stamp(p))
+}
+
+/// Core of `read_verified` with injectable read/stat for deterministic tests.
+///
+/// The buffer is only considered verified for the on-disk state when the stamp
+/// taken before the read equals the stamp taken after it. If the file changed
+/// mid-read we retry once; a second change returns `MP_IO` and caches nothing,
+/// so an unverified replacement is never recorded as verified.
+fn read_verified_impl(
+    path: &Path,
+    info: &ModelInfo,
+    read: &mut dyn FnMut(&Path) -> std::io::Result<Vec<u8>>,
+    stamp: &mut dyn FnMut(&Path) -> MpResult<Option<Stamp>>,
+) -> MpResult<Vec<u8>> {
+    const MAX_READ_ATTEMPTS: usize = 2;
+    for attempt in 0..MAX_READ_ATTEMPTS {
+        let before = stamp(path)?.ok_or_else(|| missing(info))?;
+        if before.len != info.size {
+            return Err(size_mismatch(info, before.len));
+        }
+        let bytes = match read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Err(missing(info)),
+            Err(e) => {
+                return Err(MpError::io(format!("read {}: {e}", path.display())));
+            }
+        };
+        let after = match stamp(path)? {
+            Some(s) => s,
+            None => {
+                if attempt + 1 < MAX_READ_ATTEMPTS {
+                    continue;
+                }
+                return Err(MpError::io(format!(
+                    "{} disappeared while it was being read",
+                    path.display()
+                )));
+            }
+        };
+        if after != before {
+            if attempt + 1 < MAX_READ_ATTEMPTS {
+                continue;
+            }
+            return Err(MpError::io(format!(
+                "{} changed while it was being read; refusing to trust the buffer",
+                path.display()
+            )));
+        }
+        if after.len != info.size {
+            return Err(size_mismatch(info, after.len));
+        }
+        if cache_get(path, info.sha256, info.size, after) {
+            return Ok(bytes);
+        }
+        check_digest(&hex(&Sha256::digest(&bytes)), info)?;
+        cache_put(path, info.sha256, info.size, after);
         return Ok(bytes);
     }
-    if stamp.len != info.size {
-        return Err(size_mismatch(info, stamp.len));
-    }
-    check_digest(&hex(&Sha256::digest(&bytes)), info)?;
-    cache_put(&path, stamp);
-    Ok(bytes)
+    unreachable!("loop always returns on the final attempt")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -535,7 +736,7 @@ mod tests {
         let path = local_path(&dir, &info);
         write_atomic(&path, b"hello").unwrap();
         assert!(verify_file(&path, &info).is_ok());
-        let stamp_before = file_stamp(&path).unwrap();
+        let stamp_before = file_stamp(&path).unwrap().unwrap();
 
         // Remember the current mtime, then poison the file in place with
         // same-length content and restore the old mtime afterwards.
@@ -567,25 +768,329 @@ mod tests {
         ]);
 
         // The stamp must have changed even though size and mtime are identical.
-        assert_ne!(stamp_before, file_stamp(&path).unwrap());
+        assert_ne!(stamp_before, file_stamp(&path).unwrap().unwrap());
         assert_eq!(verify_file(&path, &info).unwrap_err().code, MODEL_CORRUPT);
         assert_eq!(read_verified(&dir, &info).unwrap_err().code, MODEL_CORRUPT);
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn age_file(path: &Path, age: Duration) {
+        let f = fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(SystemTime::now() - age).unwrap();
+    }
+
     #[test]
-    fn remove_cached_drops_file_and_stale_tmp() {
+    fn remove_cached_drops_file_and_only_stale_tmp() {
         let dir = temp_dir("remove");
         let info = info_for(b"hello");
         let path = local_path(&dir, &info);
         write_atomic(&path, b"hello").unwrap();
         let stale = dir.join("t.task.tmp.1.2");
         fs::write(&stale, b"partial").unwrap();
+        age_file(&stale, Duration::from_secs(2 * 60 * 60));
+        let fresh = dir.join("t.task.tmp.3.4");
+        fs::write(&fresh, b"in-flight").unwrap();
+        // An unrelated model's temp file is never touched.
+        let other = dir.join("other.task.tmp.5.6");
+        fs::write(&other, b"other").unwrap();
+        age_file(&other, Duration::from_secs(2 * 60 * 60));
+
         assert!(remove_cached(&dir, &info).unwrap());
         assert!(!path.exists());
-        assert!(!stale.exists());
+        assert!(!stale.exists(), "stale tmp should be removed");
+        assert!(fresh.exists(), "fresh tmp may be in flight and must stay");
+        assert!(other.exists(), "other model tmp must stay");
         assert!(!remove_cached(&dir, &info).unwrap());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verification_cache_is_bound_to_manifest() {
+        let dir = temp_dir("manifest");
+        let info_a = info_for(b"hello");
+        let path = local_path(&dir, &info_a);
+        write_atomic(&path, b"hello").unwrap();
+        assert!(verify_file(&path, &info_a).is_ok());
+
+        // Same path and identical file stamp, but a different pinned hash/size
+        // must not reuse the previous verification verdict.
+        let info_b = info_for(b"world");
+        assert_eq!(info_a.file, info_b.file);
+        assert_ne!(info_a.sha256, info_b.sha256);
+        assert_eq!(verify_file(&path, &info_b).unwrap_err().code, MODEL_CORRUPT);
+
+        let info_c = ModelInfo { size: 4, ..info_b };
+        assert_eq!(verify_file(&path, &info_c).unwrap_err().code, MODEL_CORRUPT);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_verified_stamp_change_retries_once_and_caches_nothing() {
+        let dir = temp_dir("toctou");
+        let info = info_for(b"hello");
+        let path = local_path(&dir, &info);
+        fs::write(&path, b"hello").unwrap();
+        let real_stamp = file_stamp(&path).unwrap().unwrap();
+        let mut other = real_stamp;
+        other.len = real_stamp.len;
+        other.mtime = real_stamp.mtime.wrapping_add(1);
+
+        // Every read sees a different stamp after the read: the retry also
+        // mismatches, so we get MP_IO and nothing is cached.
+        let mut calls = 0u32;
+        let mut stamp_fn = |_: &Path| -> MpResult<Option<Stamp>> {
+            calls += 1;
+            Ok(Some(if calls % 2 == 1 { real_stamp } else { other }))
+        };
+        let mut read = |_: &Path| Ok(b"hello".to_vec());
+        let err = read_verified_impl(&path, &info, &mut read, &mut stamp_fn).unwrap_err();
+        assert_eq!(err.code, crate::error::IO);
+        assert!(!cache_get(&path, info.sha256, info.size, real_stamp));
+        assert!(!cache_get(&path, info.sha256, info.size, other));
+
+        // Stamp changes once (before != after), then is stable on the retry:
+        // succeeds and caches under the stable stamp.
+        let mut seq = [real_stamp, other, other, other].into_iter();
+        let mut stamp_fn = |_: &Path| -> MpResult<Option<Stamp>> { Ok(seq.next()) };
+        let got = read_verified_impl(&path, &info, &mut read, &mut stamp_fn).unwrap();
+        assert_eq!(got, b"hello");
+        assert!(cache_get(&path, info.sha256, info.size, other));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_verified_missing_and_corrupt_without_exists_check() {
+        let dir = temp_dir("read-race");
+        let info = info_for(b"hello");
+        assert_eq!(read_verified(&dir, &info).unwrap_err().code, MODEL_MISSING);
+        fs::write(local_path(&dir, &info), b"world").unwrap();
+        assert_eq!(read_verified(&dir, &info).unwrap_err().code, MODEL_CORRUPT);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ---- local HTTP test server -------------------------------------------
+
+    /// Minimal HTTP/1.1 test server. `handler(request_index, request_text)`
+    /// returns the raw response bytes; the `request_index` is 0-based across
+    /// connections so retry/fallback counts can be asserted.
+    struct TestServer {
+        addr: std::net::SocketAddr,
+        requests: Arc<AtomicUsize>,
+    }
+
+    impl TestServer {
+        fn start<F>(handler: F) -> Self
+        where
+            F: Fn(usize, &str) -> Vec<u8> + Send + Sync + 'static,
+        {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let requests = Arc::new(AtomicUsize::new(0));
+            let counter = requests.clone();
+            let handler = Arc::new(handler);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let index = counter.fetch_add(1, Ordering::SeqCst);
+                    let handler = handler.clone();
+                    std::thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let mut req = Vec::new();
+                        let mut buf = [0u8; 1024];
+                        while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match stream.read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => req.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        let text = String::from_utf8_lossy(&req).into_owned();
+                        let response = handler(index, &text);
+                        use std::io::Write;
+                        let _ = stream.write_all(&response);
+                        let _ = stream.flush();
+                    });
+                }
+            });
+            Self { addr, requests }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://{}{}", self.addr, path)
+        }
+
+        fn request_count(&self) -> usize {
+            self.requests.load(Ordering::SeqCst)
+        }
+    }
+
+    fn http_ok(body: &[u8]) -> Vec<u8> {
+        let mut r = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        r.extend_from_slice(body);
+        r
+    }
+
+    fn http_status(code: u16, reason: &str) -> Vec<u8> {
+        format!("HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .into_bytes()
+    }
+
+    #[test]
+    fn download_verifies_hash_and_reports_progress() {
+        let body = b"hello world";
+        let server = TestServer::start(move |_, _| http_ok(b"hello world"));
+        let info = info_for(body);
+        let srcs = vec![("release", server.url("/model"))];
+        let mut progress = Vec::new();
+        let out = download_with_sources(&info, &srcs, |r, t| progress.push((r, t))).unwrap();
+        assert_eq!(out.bytes, body);
+        assert_eq!(out.source, "release");
+        assert_eq!(server.request_count(), 1);
+        assert_eq!(
+            progress.last().copied(),
+            Some((body.len() as u64, body.len() as u64))
+        );
+    }
+
+    #[test]
+    fn download_rejects_oversized_content_length() {
+        // Announce a huge length but send no body: must be rejected before
+        // allocating/reading anything.
+        let resp =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\nConnection: close\r\n\r\n".to_vec();
+        let server = TestServer::start(move |_, _| resp.clone());
+        let info = info_for(b"hello");
+        let srcs = vec![("release", server.url("/model"))];
+        let err = download_with_sources(&info, &srcs, |_, _| {}).unwrap_err();
+        assert_eq!(err.code, MODEL_DOWNLOAD_FAILED);
+        assert!(err.message.contains("Content-Length"), "{}", err.message);
+        assert_eq!(server.request_count(), 1, "oversize is not retried");
+    }
+
+    #[test]
+    fn download_rejects_oversized_body() {
+        // Content-Length is within slack (so accepted up front), but the body
+        // exceeds the manifest size and must abort mid-read.
+        let body = vec![b'x'; 128];
+        let server = TestServer::start(move |_, _| http_ok(&body));
+        let info = info_for(b"hello");
+        let srcs = vec![("release", server.url("/model"))];
+        let err = download_with_sources(&info, &srcs, |_, _| {}).unwrap_err();
+        assert_eq!(err.code, MODEL_DOWNLOAD_FAILED);
+        assert!(err.message.contains("exceeds limit"), "{}", err.message);
+    }
+
+    #[test]
+    fn download_falls_back_to_official_after_404() {
+        let server_404 = TestServer::start(|_, _| http_status(404, "Not Found"));
+        let server_ok = TestServer::start(|_, _| http_ok(b"hello"));
+        let info = info_for(b"hello");
+        let srcs = vec![
+            ("release", server_404.url("/model")),
+            ("official", server_ok.url("/model")),
+        ];
+        let out = download_with_sources(&info, &srcs, |_, _| {}).unwrap();
+        assert_eq!(out.source, "official");
+        assert_eq!(out.bytes, b"hello");
+        assert_eq!(server_404.request_count(), 1, "404 must not be retried");
+        assert_eq!(server_ok.request_count(), 1);
+    }
+
+    #[test]
+    fn download_falls_back_to_official_after_sha_mismatch() {
+        let server_bad = TestServer::start(|_, _| http_ok(b"world"));
+        let server_ok = TestServer::start(|_, _| http_ok(b"hello"));
+        let info = info_for(b"hello");
+        let srcs = vec![
+            ("release", server_bad.url("/model")),
+            ("official", server_ok.url("/model")),
+        ];
+        let out = download_with_sources(&info, &srcs, |_, _| {}).unwrap();
+        assert_eq!(out.source, "official");
+        assert_eq!(out.bytes, b"hello");
+        assert_eq!(
+            server_bad.request_count(),
+            1,
+            "checksum mismatch is not retried"
+        );
+    }
+
+    #[test]
+    fn download_aggregates_all_source_failures() {
+        let server_404 = TestServer::start(|_, _| http_status(404, "Not Found"));
+        let server_500 = TestServer::start(|_, _| http_status(500, "Internal Server Error"));
+        let info = info_for(b"hello");
+        let srcs = vec![
+            ("release", server_404.url("/model")),
+            ("official", server_500.url("/model")),
+        ];
+        let err = download_with_sources(&info, &srcs, |_, _| {}).unwrap_err();
+        assert_eq!(err.code, MODEL_DOWNLOAD_FAILED);
+        assert!(err.message.contains("release:"), "{}", err.message);
+        assert!(err.message.contains("official:"), "{}", err.message);
+        assert!(err.message.contains("404"), "{}", err.message);
+        assert!(err.message.contains("500"), "{}", err.message);
+        assert!(err.message.contains("; "), "{}", err.message);
+        assert_eq!(server_500.request_count(), 2, "5xx gets one retry");
+    }
+
+    #[test]
+    fn download_retries_5xx_then_succeeds() {
+        let server = TestServer::start(|i, _| {
+            if i == 0 {
+                http_status(503, "Service Unavailable")
+            } else {
+                http_ok(b"hello")
+            }
+        });
+        let info = info_for(b"hello");
+        let srcs = vec![("release", server.url("/model"))];
+        let out = download_with_sources(&info, &srcs, |_, _| {}).unwrap();
+        assert_eq!(out.source, "release");
+        assert_eq!(out.bytes, b"hello");
+        assert_eq!(server.request_count(), 2);
+    }
+
+    #[test]
+    fn fetch_enforces_overall_deadline() {
+        let server = TestServer::start(|_, _| {
+            std::thread::sleep(Duration::from_millis(800));
+            http_ok(b"hello")
+        });
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(2))
+            .timeout_read(Duration::from_secs(2))
+            .build();
+        let url = server.url("/slow");
+        let started = Instant::now();
+        let err = fetch(
+            &agent,
+            &url,
+            5,
+            Instant::now() + Duration::from_millis(100),
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("timed out"),
+            "unexpected error: {}",
+            err.message
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn hex_matches_known_vectors() {
+        assert_eq!(hex(&[]), "");
+        assert_eq!(hex(&[0x00, 0x0f, 0x10, 0xff]), "000f10ff");
     }
 
     #[test]

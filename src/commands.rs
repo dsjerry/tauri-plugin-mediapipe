@@ -153,19 +153,39 @@ pub async fn init<R: Runtime>(app: AppHandle<R>) -> MpResult<InitPayload> {
         .join("mediapipe")
         .join("models");
 
-    let scan_dir = dir.clone();
+    // Skip the directory creation when a previous init already published this
+    // directory and it still exists.
+    let already_ready = {
+        let state: State<'_, ModelState> = app.state();
+        let guard = state
+            .models_dir
+            .lock()
+            .map_err(|e| MpError::io(format!("state lock: {e}")))?;
+        matches!(guard.as_ref(), Some(existing) if *existing == dir && existing.is_dir())
+    };
 
-    // Remember the directory before the (blocking) scan, so commands racing
-    // `init()` resolve the models dir instead of seeing MP_NOT_INITIALIZED.
-    let state: State<'_, ModelState> = app.state();
-    *state
-        .models_dir
-        .lock()
-        .map_err(|e| MpError::io(format!("state lock: {e}")))? = Some(dir);
+    if !already_ready {
+        let create_dir = dir.clone();
+        tauri::async_runtime::spawn_blocking(move || -> MpResult<()> {
+            fs::create_dir_all(&create_dir)
+                .map_err(|e| MpError::io(format!("create {}: {e}", create_dir.display())))
+        })
+        .await
+        .map_err(|e| MpError::io(format!("init task panicked: {e}")))??;
+    }
 
+    // Publish the directory only after it exists, so a failed create never
+    // leaves state pointing at a missing directory.
+    {
+        let state: State<'_, ModelState> = app.state();
+        *state
+            .models_dir
+            .lock()
+            .map_err(|e| MpError::io(format!("state lock: {e}")))? = Some(dir.clone());
+    }
+
+    let scan_dir = dir;
     let payload = tauri::async_runtime::spawn_blocking(move || -> MpResult<InitPayload> {
-        fs::create_dir_all(&scan_dir)
-            .map_err(|e| MpError::io(format!("create {}: {e}", scan_dir.display())))?;
         let models = scan_models(&scan_dir);
         let cached = models.iter().filter(|m| m.cached).map(|m| m.name).collect();
         Ok(InitPayload {
@@ -272,9 +292,17 @@ pub async fn remove_model<R: Runtime>(app: AppHandle<R>, name: &str) -> MpResult
     let info = models::find(name)?;
     let dir = models_dir(&app)?;
     let path = models::local_path(&dir, info);
-    let removed = tauri::async_runtime::spawn_blocking(move || models::remove_cached(&dir, info))
-        .await
-        .map_err(|e| MpError::io(format!("remove task panicked: {e}")))??;
+    // Take the same per-model lock as `download_model` so a removal cannot
+    // race a download writing/renaming the same file.
+    let lock = download_lock(info.name);
+    let removed = tauri::async_runtime::spawn_blocking(move || -> MpResult<bool> {
+        let _guard = lock
+            .lock()
+            .map_err(|e| MpError::io(format!("download lock: {e}")))?;
+        models::remove_cached(&dir, info)
+    })
+    .await
+    .map_err(|e| MpError::io(format!("remove task panicked: {e}")))??;
     Ok(RemoveResult {
         name: info.name,
         removed,
