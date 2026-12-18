@@ -23,7 +23,7 @@ test("the package root re-exports the ErrorCode type", () => {
   );
 });
 
-test("the runtime exports are exactly the 14 frozen ones", () => {
+test("the runtime exports are the 14 frozen ones plus initInfo/isInitialized", () => {
   assert.deepEqual(Object.keys(api).sort(), [
     "ErrorCodes",
     "MediaPipeError",
@@ -33,6 +33,8 @@ test("the runtime exports are exactly the 14 frozen ones", () => {
     "downloadModel",
     "ensureModel",
     "init",
+    "initInfo",
+    "isInitialized",
     "listModels",
     "processFrame",
     "removeModel",
@@ -40,4 +42,24 @@ test("the runtime exports are exactly the 14 frozen ones", () => {
     "stopStream",
     "toMediaPipeError",
   ]);
+});
+
+test("isInitialized is false and initInfo is empty before init / after dispose", async () => {
+  assert.equal(api.isInitialized(), false);
+  assert.deepEqual(api.initInfo(), { version: "", modelsDir: "", cached: [], models: [] });
+  await api.dispose();
+  assert.equal(api.isInitialized(), false);
+  assert.deepEqual(api.initInfo(), { version: "", modelsDir: "", cached: [], models: [] });
+});
+
+test("processFrame and startStream reject with MP_NOT_INITIALIZED before init", async () => {
+  await assert.rejects(api.processFrame("missing", {}), { code: "MP_NOT_INITIALIZED" });
+  await assert.rejects(api.startStream("missing", {}, () => {}), { code: "MP_NOT_INITIALIZED" });
+});
+
+test("createTask validates its arguments before initialization", async () => {
+  await assert.rejects(api.createTask("hand_landmarker", 42), { code: "MP_INVALID_ARGUMENT" });
+  await assert.rejects(api.createTask("hand_landmarker", { warmup: "false" }), { code: "MP_INVALID_ARGUMENT" });
+  await assert.rejects(api.createTask("bogus", {}), { code: "MP_UNKNOWN_MODEL" });
+  await assert.rejects(api.createTask("hand_landmarker", {}), { code: "MP_NOT_INITIALIZED" });
 });

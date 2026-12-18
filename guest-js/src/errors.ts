@@ -22,12 +22,29 @@ export type ErrorCode = (typeof ErrorCodes)[keyof typeof ErrorCodes];
 
 export class MediaPipeError extends Error {
   readonly code: ErrorCode;
+  /** The original rejection (IPC value, `Error`, …) when this error wraps one. */
+  readonly cause?: unknown;
 
-  constructor(code: ErrorCode, message: string) {
-    super(`${code}: ${message}`);
+  constructor(code: ErrorCode, message: string, cause?: unknown) {
+    super(message.startsWith(`${code}:`) ? message : `${code}: ${message}`);
     this.name = "MediaPipeError";
     this.code = code;
+    if (cause !== undefined) this.cause = cause;
   }
+}
+
+/** Any `MP_*` code embedded in a string rejection. */
+const MP_CODE_RE = /MP_[A-Z_]+/;
+
+/**
+ * Tauri's permission errors, intentionally narrow: a regular error message
+ * that merely mentions the word "permission" must not be reclassified.
+ */
+const PERMISSION_RE =
+  /Permissions associated with this command|not allowed\.?\s*Permissions associated|plugin\s+mediapipe\.|not allowed by (?:the )?capability/i;
+
+function stripErrorPrefix(text: string): string {
+  return text.replace(/^\s*(?:Error:\s*)?/, "");
 }
 
 /** Normalizes anything thrown by `invoke()` or the engine into a `MediaPipeError`. */
@@ -37,16 +54,19 @@ export function toMediaPipeError(e: unknown): MediaPipeError {
     const code = (e as { code?: unknown }).code;
     const message = (e as { message?: unknown }).message;
     if (typeof code === "string" && code.startsWith("MP_")) {
-      return new MediaPipeError(code as ErrorCode, typeof message === "string" ? message : "");
+      return new MediaPipeError(code as ErrorCode, typeof message === "string" ? message : "", e);
     }
   }
   const text = String(e);
-  if (/not allowed|Permissions associated|permission/i.test(text)) {
-    return new MediaPipeError(ErrorCodes.PERMISSION_DENIED, text);
+  // A structured/embedded MP_* code always wins over fuzzy text matching.
+  const mpMatch = text.match(MP_CODE_RE);
+  if (mpMatch) {
+    const code = mpMatch[0] as ErrorCode;
+    const cleaned = stripErrorPrefix(text);
+    return new MediaPipeError(code, cleaned, e);
   }
-  if (/MP_[A-Z_]+/.test(text)) {
-    const code = text.match(/MP_[A-Z_]+/)![0] as ErrorCode;
-    return new MediaPipeError(code, text);
+  if (PERMISSION_RE.test(text)) {
+    return new MediaPipeError(ErrorCodes.PERMISSION_DENIED, text, e);
   }
-  return new MediaPipeError(ErrorCodes.UNKNOWN, text);
+  return new MediaPipeError(ErrorCodes.UNKNOWN, text, e);
 }
