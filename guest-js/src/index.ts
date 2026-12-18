@@ -19,13 +19,14 @@ import {
   detectOnce,
   downloadModelNow,
   ensureModelLocal,
-  forgetModelBytes,
   getEntry,
+  initInfo,
   initialize,
   isInitialized,
   listModelsNow,
   PROGRESS_EVENT,
   removeModelNow,
+  resetEngineState,
 } from "./engine.js";
 import { ErrorCodes, MediaPipeError, toMediaPipeError } from "./errors.js";
 import * as stream from "./stream.js";
@@ -47,6 +48,7 @@ import type {
 } from "./types.js";
 
 export { ErrorCodes, MediaPipeError, toMediaPipeError };
+export { initInfo, isInitialized };
 // The error-code union is part of the public surface: without it, callers
 // would have to spell out `typeof ErrorCodes[keyof typeof ErrorCodes]`.
 export type { ErrorCode } from "./errors.js";
@@ -200,6 +202,7 @@ export async function processFrame<K extends ModelName>(
   task: Task<K> | string,
   frame: FrameSource,
 ): Promise<ResultFor<K>> {
+  assertReady();
   const id = idOf(task);
   try {
     if (stream.isRunning(id)) {
@@ -225,6 +228,11 @@ export function startStream<K extends ModelName>(
   onResult: (result: ResultFor<K>) => void,
   opts: StartStreamOptions = {},
 ): Promise<void> {
+  try {
+    assertReady();
+  } catch (e) {
+    return Promise.reject(toMediaPipeError(e));
+  }
   return stream.start(idOf(task), source, onResult, opts);
 }
 
@@ -243,9 +251,11 @@ export async function closeTask(task: Task | string): Promise<void> {
   }
 }
 
-/** Closes every task and stream; call on app exit. */
+/** Closes every task and stream and resets engine state; call on app exit. */
 export async function dispose(): Promise<void> {
   stream.stopAll();
   await closeAll();
-  forgetModelBytes();
+  // Clears fileset, initPromise, lastInit, tasks, closed ids and model bytes so
+  // a later init() starts from a clean slate.
+  resetEngineState();
 }

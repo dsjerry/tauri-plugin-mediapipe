@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { filesetAt, resolveFileset, supportsWasmSimd } from "../dist/wasm.js";
+import {
+  filesetAt,
+  resetWasmSimdCache,
+  resolveFileset,
+  supportsWasmSimd,
+} from "../dist/wasm.js";
 
 test("filesetAt builds SIMD and no-SIMD URLs", () => {
   assert.deepEqual(filesetAt("https://example.test/wasm", "simd"), {
@@ -35,4 +40,36 @@ test("resolveFileset honours wasmBasePath and the detected variant", async () =>
   const expected = simd ? "vision_wasm_internal" : "vision_wasm_nosimd_internal";
   assert.equal(fileset.wasmLoaderPath, `https://cdn.test/vision/${expected}.js`);
   assert.equal(fileset.wasmBinaryPath, `https://cdn.test/vision/${expected}.wasm`);
+});
+
+test("supportsWasmSimd caches the probe result across calls", async () => {
+  const originalValidate = WebAssembly.validate;
+  const originalInstantiate = WebAssembly.instantiate;
+  let validateCalls = 0;
+  let instantiateCalls = 0;
+  WebAssembly.validate = (bytes) => {
+    validateCalls++;
+    return originalValidate.call(WebAssembly, bytes);
+  };
+  WebAssembly.instantiate = (...args) => {
+    instantiateCalls++;
+    return originalInstantiate.apply(WebAssembly, args);
+  };
+  resetWasmSimdCache();
+  try {
+    const first = await supportsWasmSimd();
+    const second = await supportsWasmSimd();
+    const third = await Promise.all([supportsWasmSimd(), resolveFileset().then(() => supportsWasmSimd())]).then(
+      ([a, b]) => (a === b ? a : Symbol("mismatch")),
+    );
+    assert.equal(typeof first, "boolean");
+    assert.equal(first, second);
+    assert.equal(second, third);
+    assert.equal(validateCalls, 1, "the SIMD probe must run once");
+    assert.equal(instantiateCalls, 0, "validate() replaces instantiate() when available");
+  } finally {
+    WebAssembly.validate = originalValidate;
+    WebAssembly.instantiate = originalInstantiate;
+    resetWasmSimdCache();
+  }
 });

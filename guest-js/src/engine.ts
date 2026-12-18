@@ -11,8 +11,18 @@ import {
   type HandLandmarkerOptions,
 } from "@mediapipe/tasks-vision";
 
+import { PromiseCache } from "./cache.js";
 import { ErrorCodes, MediaPipeError, toMediaPipeError } from "./errors.js";
+import { createSerialQueue, nextTimestamp, rememberClosedId, type SerialQueue } from "./lifecycle.js";
 import { mapGestureResult, mapHandResult } from "./map.js";
+import {
+  MODEL_NAMES,
+  assertModelName,
+  checkUnitInterval,
+  normalizeCreateTaskOptions,
+  normalizeDelegate,
+  normalizeNumHands,
+} from "./validate.js";
 import { resolveFileset, type Fileset } from "./wasm.js";
 import type {
   CreateTaskOptions,
@@ -27,26 +37,36 @@ import type {
 } from "./types.js";
 
 type AnyTask = HandLandmarker | GestureRecognizer;
+export type EntryMode = "IMAGE" | "VIDEO" | "CLOSED";
 
 export interface Entry {
+  /** Registry key; lets `closeEntry` update the maps without scanning them. */
+  id: string;
   kind: ModelName;
   task: AnyTask;
-  mode: "IMAGE" | "VIDEO";
+  mode: EntryMode;
   delegate: Delegate;
   numHands: number;
   closed: boolean;
+  /** Last VIDEO-mode timestamp handed to MediaPipe; task-wide so restarts stay monotonic. */
+  lastTs: number;
+  /** Serializes mode switches, inference setup and close for this task. */
+  queue: SerialQueue;
+  closePromise: Promise<void> | null;
 }
 
 const tasks = new Map<string, Entry>();
 const closedIds = new Set<string>();
 
-/** Per-model byte cache: one IPC read per model per process. Trades ~8 MB of
- * memory for zero IPC on later tasks; disable per task via `cacheModelBytes`. */
-const modelBytesCache = new Map<ModelName, Uint8Array>();
+/** Per-model byte cache: one shared IPC read per model per process, including
+ * concurrent callers. Disable per task via `cacheModelBytes: false`. */
+const modelBytesCache = new PromiseCache<ModelName, Uint8Array>();
 
 let fileset: Fileset | null = null;
 let initPromise: Promise<InitInfo> | null = null;
 let lastInit: InitInfo = { version: "", modelsDir: "", cached: [], models: [] };
+/** Bumped by `resetEngineState()` so an in-flight init cannot repopulate a disposed engine. */
+let generation = 0;
 
 export const PROGRESS_EVENT = "mediapipe://model-progress";
 
@@ -69,9 +89,10 @@ export function forgetModelBytes(name?: ModelName): void {
  * promise is reset on failure so a later `init()` can retry instead of seeing a
  * permanently rejected promise.
  */
-export async function initialize(wasmBasePath?: string): Promise<InitInfo> {
+export function initialize(wasmBasePath?: string): Promise<InitInfo> {
   if (initPromise) return initPromise;
-  initPromise = (async () => {
+  const gen = generation;
+  const body = (async (): Promise<InitInfo> => {
     let info: InitInfo;
     try {
       info = await invoke<InitInfo>("plugin:mediapipe|init");
@@ -79,22 +100,32 @@ export async function initialize(wasmBasePath?: string): Promise<InitInfo> {
       const err = toMediaPipeError(e);
       // A plain IPC failure is an init failure; permission errors keep their code.
       throw err.code === ErrorCodes.UNKNOWN
-        ? new MediaPipeError(ErrorCodes.INIT_FAILED, err.message)
+        ? new MediaPipeError(ErrorCodes.INIT_FAILED, err.message, e)
         : err;
     }
-    try {
-      fileset = await resolveFileset(wasmBasePath);
-    } catch (e) {
-      throw new MediaPipeError(ErrorCodes.INIT_FAILED, toMediaPipeError(e).message);
+    if (gen !== generation) {
+      throw new MediaPipeError(ErrorCodes.INIT_FAILED, "init() was superseded by dispose()");
     }
+    let resolved: Fileset;
+    try {
+      resolved = await resolveFileset(wasmBasePath);
+    } catch (e) {
+      throw new MediaPipeError(ErrorCodes.INIT_FAILED, toMediaPipeError(e).message, e);
+    }
+    if (gen !== generation) {
+      throw new MediaPipeError(ErrorCodes.INIT_FAILED, "init() was superseded by dispose()");
+    }
+    fileset = resolved;
     lastInit = info;
     return info;
-  })().catch((e) => {
+  })();
+  const tracked = body.catch((e) => {
     // Do not poison every later call with the first failure.
-    initPromise = null;
+    if (initPromise === tracked) initPromise = null;
     throw e instanceof MediaPipeError ? e : toMediaPipeError(e);
   });
-  return initPromise;
+  initPromise = tracked;
+  return tracked;
 }
 
 /** The payload of the last successful `init()`. */
@@ -102,51 +133,69 @@ export function initInfo(): InitInfo {
   return lastInit;
 }
 
-export function ensureModelLocal(name: ModelName): Promise<ModelStatus> {
+/**
+ * Full engine reset for `dispose()`: clears registry, closed-id history, model
+ * bytes and init state so a later `init()` starts fresh.
+ */
+export function resetEngineState(): void {
+  generation++;
+  tasks.clear();
+  closedIds.clear();
+  modelBytesCache.clear();
+  fileset = null;
+  initPromise = null;
+  lastInit = { version: "", modelsDir: "", cached: [], models: [] };
+}
+
+export async function ensureModelLocal(name: ModelName): Promise<ModelStatus> {
+  assertModelName(name);
   return invoke<ModelStatus>("plugin:mediapipe|ensure_model", { name });
 }
 
-export function downloadModelNow(name: ModelName, force = false): Promise<ModelStatus> {
-  return invoke<ModelStatus>("plugin:mediapipe|download_model", { name, force }).then((status) => {
-    // Cached bytes may predate the fresh download on disk.
-    forgetModelBytes(name);
-    return status;
-  });
+export async function downloadModelNow(name: ModelName, force = false): Promise<ModelStatus> {
+  assertModelName(name);
+  const status = await invoke<ModelStatus>("plugin:mediapipe|download_model", { name, force });
+  // Cached bytes may predate the fresh download on disk.
+  forgetModelBytes(name);
+  return status;
 }
 
 export function listModelsNow(): Promise<ModelEntry[]> {
   return invoke<ModelEntry[]>("plugin:mediapipe|list_models");
 }
 
-export function removeModelNow(name: ModelName): Promise<RemoveModelResult> {
-  return invoke<RemoveModelResult>("plugin:mediapipe|remove_model", { name }).then((result) => {
-    forgetModelBytes(name);
-    return result;
-  });
+export async function removeModelNow(name: ModelName): Promise<RemoveModelResult> {
+  assertModelName(name);
+  const result = await invoke<RemoveModelResult>("plugin:mediapipe|remove_model", { name });
+  forgetModelBytes(name);
+  return result;
 }
 
 export async function readModelBytes(name: ModelName): Promise<Uint8Array> {
+  assertModelName(name);
   const buf = await invoke<ArrayBuffer>("plugin:mediapipe|read_model", { name });
   return new Uint8Array(buf);
 }
 
 async function cachedModelBytes(name: ModelName, useCache: boolean): Promise<Uint8Array> {
-  const hit = useCache ? modelBytesCache.get(name) : undefined;
-  if (hit) return hit;
-  const bytes = await readModelBytes(name);
-  if (useCache) modelBytesCache.set(name, bytes);
-  return bytes;
+  if (!useCache) return readModelBytes(name);
+  return modelBytesCache.load(name, () => readModelBytes(name));
 }
 
 export function getEntry(taskId: string): Entry {
   const entry = tasks.get(taskId);
   if (!entry) {
+    const closed = closedIds.has(taskId);
     throw new MediaPipeError(
-      closedIds.has(taskId) ? ErrorCodes.TASK_CLOSED : ErrorCodes.TASK_NOT_FOUND,
-      `task ${taskId} ${closedIds.has(taskId) ? "was closed" : "does not exist"}`,
+      closed ? ErrorCodes.TASK_CLOSED : ErrorCodes.TASK_NOT_FOUND,
+      `task ${taskId} ${closed ? "was closed" : "does not exist"}`,
     );
   }
   return entry;
+}
+
+function closedError(): MediaPipeError {
+  return new MediaPipeError(ErrorCodes.TASK_CLOSED, "task was closed");
 }
 
 function warmupFrame(): HTMLCanvasElement {
@@ -159,45 +208,22 @@ function warmupFrame(): HTMLCanvasElement {
   return c;
 }
 
-function invalid(name: string, message: string): MediaPipeError {
-  return new MediaPipeError(ErrorCodes.INVALID_ARGUMENT, `${name} ${message}`);
-}
-
-function checkUnitInterval(name: string, value: number | undefined): void {
-  if (value === undefined) return;
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
-    throw invalid(name, "must be a number between 0 and 1");
-  }
-}
-
-function normalizeNumHands(value: number | undefined, kind: ModelName): number {
-  if (value === undefined) return kind === "gesture_recognizer" ? 1 : 2;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
-    throw invalid("numHands", "must be a positive integer");
-  }
-  return value;
-}
-
-function normalizeDelegate(value: Delegate | undefined): Delegate {
-  if (value === undefined) return "GPU";
-  if (value !== "GPU" && value !== "CPU") throw invalid("delegate", 'must be "GPU" or "CPU"');
-  return value;
-}
-
 export async function createEntry<K extends ModelName>(
   kind: K,
   opts: CreateTaskOptions,
 ): Promise<{ id: string; entry: Entry; warmupMs: number }> {
+  assertModelName(kind);
+  const options = normalizeCreateTaskOptions(opts);
+  const numHands = normalizeNumHands(options.numHands, kind);
+  const requested = normalizeDelegate(options.delegate);
+  checkUnitInterval("minHandDetectionConfidence", options.minHandDetectionConfidence);
+  checkUnitInterval("minHandPresenceConfidence", options.minHandPresenceConfidence);
+  checkUnitInterval("minTrackingConfidence", options.minTrackingConfidence);
   assertInitialized();
-  const numHands = normalizeNumHands(opts.numHands, kind);
-  const requested = normalizeDelegate(opts.delegate);
-  checkUnitInterval("minHandDetectionConfidence", opts.minHandDetectionConfidence);
-  checkUnitInterval("minHandPresenceConfidence", opts.minHandPresenceConfidence);
-  checkUnitInterval("minTrackingConfidence", opts.minTrackingConfidence);
 
   let bytes: Uint8Array;
   try {
-    bytes = await cachedModelBytes(kind, opts.cacheModelBytes !== false);
+    bytes = await cachedModelBytes(kind, options.cacheModelBytes !== false);
   } catch (e) {
     throw toMediaPipeError(e);
   }
@@ -205,22 +231,28 @@ export async function createEntry<K extends ModelName>(
   let delegate = requested;
   let task: AnyTask;
   try {
-    task = await build(kind, bytes, delegate, numHands, opts);
+    task = await build(kind, bytes, delegate, numHands, options);
   } catch (e) {
+    const first = toMediaPipeError(e);
     if (delegate === "GPU") {
       delegate = "CPU";
       try {
-        task = await build(kind, bytes, delegate, numHands, opts);
+        task = await build(kind, bytes, delegate, numHands, options);
       } catch (e2) {
-        throw new MediaPipeError(ErrorCodes.ENGINE_INIT_FAILED, toMediaPipeError(e2).message);
+        const second = toMediaPipeError(e2);
+        throw new MediaPipeError(
+          ErrorCodes.ENGINE_INIT_FAILED,
+          `GPU delegate failed: ${first.message}; CPU fallback failed: ${second.message}`,
+          e2,
+        );
       }
     } else {
-      throw new MediaPipeError(ErrorCodes.ENGINE_INIT_FAILED, toMediaPipeError(e).message);
+      throw new MediaPipeError(ErrorCodes.ENGINE_INIT_FAILED, first.message, e);
     }
   }
 
   let warmupMs = 0;
-  if (opts.warmup !== false) {
+  if (options.warmup !== false) {
     const t0 = performance.now();
     try {
       const frame = warmupFrame();
@@ -233,7 +265,18 @@ export async function createEntry<K extends ModelName>(
   }
 
   const id = `${kind}-${newTaskId()}`;
-  const entry: Entry = { kind, task, mode: "IMAGE", delegate, numHands, closed: false };
+  const entry: Entry = {
+    id,
+    kind,
+    task,
+    mode: "IMAGE",
+    delegate,
+    numHands,
+    closed: false,
+    lastTs: 0,
+    queue: createSerialQueue(),
+    closePromise: null,
+  };
   tasks.set(id, entry);
   return { id, entry, warmupMs };
 }
@@ -265,66 +308,105 @@ async function build(
       minTrackingConfidence: opts.minTrackingConfidence,
     }),
   };
-  if (kind === "hand_landmarker") {
-    return HandLandmarker.createFromOptions(fileset!, common as HandLandmarkerOptions);
+  switch (kind) {
+    case "hand_landmarker":
+      return HandLandmarker.createFromOptions(fileset!, common as HandLandmarkerOptions);
+    case "gesture_recognizer":
+      return GestureRecognizer.createFromOptions(fileset!, common as GestureRecognizerOptions);
+    default:
+      throw new MediaPipeError(
+        ErrorCodes.UNKNOWN_MODEL,
+        `unknown model '${String(kind as unknown)}'; known: ${MODEL_NAMES.join(", ")}`,
+      );
   }
-  return GestureRecognizer.createFromOptions(fileset!, common as GestureRecognizerOptions);
 }
 
 async function setMode(entry: Entry, mode: "IMAGE" | "VIDEO"): Promise<void> {
-  if (entry.closed) {
-    throw new MediaPipeError(ErrorCodes.TASK_CLOSED, "task was closed");
-  }
+  if (entry.closed) throw closedError();
   if (entry.mode === mode) return;
-  await entry.task.setOptions({ runningMode: mode } as HandLandmarkerOptions);
-  entry.mode = mode;
+  await entry.queue.run(async () => {
+    if (entry.closed) throw closedError();
+    if (entry.mode === mode) return;
+    await entry.task.setOptions({ runningMode: mode } as HandLandmarkerOptions);
+    // closeEntry() may have run while setOptions() was in flight.
+    if (entry.closed) throw closedError();
+    entry.mode = mode;
+  });
 }
 
-/** Single frame, IMAGE mode. */
-export async function detectOnce<K extends ModelName>(entry: Entry, frame: FrameSource): Promise<ResultFor<K>> {
-  await setMode(entry, "IMAGE");
+function runDetect<K extends ModelName>(entry: Entry, frame: FrameSource): ResultFor<K> {
   if (entry.kind === "hand_landmarker") {
     return mapHandResult((entry.task as HandLandmarker).detect(frame)) as ResultFor<K>;
   }
   return mapGestureResult((entry.task as GestureRecognizer).recognize(frame)) as ResultFor<K>;
 }
 
-/** One frame of a stream, VIDEO mode. `timestampMs` must increase monotonically. */
+/** Single frame, IMAGE mode. */
+export async function detectOnce<K extends ModelName>(entry: Entry, frame: FrameSource): Promise<ResultFor<K>> {
+  if (entry.closed) throw closedError();
+  // Already in IMAGE mode: run synchronously, without an extra microtask window
+  // in which closeEntry() could slip in.
+  if (entry.mode === "IMAGE") {
+    return runDetect<K>(entry, frame);
+  }
+  return entry.queue.run(async () => {
+    if (entry.closed) throw closedError();
+    if (entry.mode !== "IMAGE") {
+      await entry.task.setOptions({ runningMode: "IMAGE" } as HandLandmarkerOptions);
+      if (entry.closed) throw closedError();
+      entry.mode = "IMAGE";
+    }
+    if (entry.closed) throw closedError();
+    return runDetect<K>(entry, frame);
+  });
+}
+
+/**
+ * One frame of a stream, VIDEO mode. `nowMs` is normalized against the
+ * task-wide timestamp so stop/start on the same task never goes backwards.
+ */
 export function detectVideo<K extends ModelName>(
   entry: Entry,
   frame: FrameSource,
-  timestampMs: number,
+  nowMs: number,
 ): ResultFor<K> {
+  if (entry.closed || entry.mode === "CLOSED") throw closedError();
   if (entry.mode !== "VIDEO") {
     throw new MediaPipeError(
       ErrorCodes.STREAM_NOT_RUNNING,
       "switch to VIDEO mode via setMode before detectForVideo",
     );
   }
+  const ts = nextTimestamp(nowMs, entry.lastTs);
+  entry.lastTs = ts;
   if (entry.kind === "hand_landmarker") {
-    return mapHandResult((entry.task as HandLandmarker).detectForVideo(frame, timestampMs)) as ResultFor<K>;
+    return mapHandResult((entry.task as HandLandmarker).detectForVideo(frame, ts)) as ResultFor<K>;
   }
-  return mapGestureResult((entry.task as GestureRecognizer).recognizeForVideo(frame, timestampMs)) as ResultFor<K>;
+  return mapGestureResult((entry.task as GestureRecognizer).recognizeForVideo(frame, ts)) as ResultFor<K>;
 }
 
 export async function prepareStream(entry: Entry): Promise<void> {
   await setMode(entry, "VIDEO");
 }
 
-export async function closeEntry(entry: Entry): Promise<void> {
+export function closeEntry(entry: Entry): Promise<void> {
+  if (entry.closePromise) return entry.closePromise;
   entry.closed = true;
-  const id = [...tasks.entries()].find(([, e]) => e === entry)?.[0];
-  if (id) {
-    tasks.delete(id);
-    closedIds.add(id);
-  }
-  try {
-    entry.task.close();
-  } catch {
-    /* already closed */
-  }
+  entry.mode = "CLOSED";
+  if (tasks.get(entry.id) === entry) tasks.delete(entry.id);
+  if (entry.id) rememberClosedId(closedIds, entry.id);
+  const closing = entry.queue.run(async () => {
+    try {
+      entry.task.close();
+    } catch {
+      /* already closed */
+    }
+  });
+  entry.closePromise = closing;
+  return closing;
 }
 
 export async function closeAll(): Promise<void> {
   for (const entry of [...tasks.values()]) await closeEntry(entry);
 }
+

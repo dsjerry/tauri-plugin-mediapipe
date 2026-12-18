@@ -45,10 +45,12 @@ export type FrameSource =
   | HTMLCanvasElement
   | OffscreenCanvas
   | ImageBitmap
-  | HTMLImageElement;
+  | HTMLImageElement
+  | ImageData
+  | VideoFrame;
 
 export interface CreateTaskOptions {
-  /** Max hands tracked per frame. Default 1 for gesture, 2 for landmarks. */
+  /** Max hands tracked per frame, 1–8. Default 1 for gesture, 2 for landmarks. */
   numHands?: number;
   /** Default `"GPU"`. */
   delegate?: Delegate;
@@ -61,13 +63,14 @@ export interface CreateTaskOptions {
   /**
    * Run one dummy frame after creation so the first real frame is fast.
    * GPU delegate compiles shaders here (~7 s cold on first app launch, ~150 ms afterwards).
-   * Default `true`.
+   * Default `true`. Must be a boolean; any other value rejects with `MP_INVALID_ARGUMENT`.
    */
   warmup?: boolean;
   /**
    * Keep the model bytes in memory after the first load so later tasks of the
    * same model skip the IPC read (~8 MB per model). Default `true`; set `false`
-   * to save memory when creating tasks of many models.
+   * to save memory when creating tasks of many models. Must be a boolean; any
+   * other value rejects with `MP_INVALID_ARGUMENT`.
    */
   cacheModelBytes?: boolean;
 }
@@ -152,4 +155,15 @@ export interface InitOptions {
 export interface StartStreamOptions {
   /** Called when a frame throws; the stream stops afterwards. */
   onError?: (e: unknown) => void;
+  /**
+   * Caps the processing rate in frames per second by skipping frames between
+   * intervals (the latest frame is used once the interval elapses). Default:
+   * unlimited. Must be a positive finite number.
+   */
+  maxFps?: number;
+  /**
+   * Stops the stream when aborted. If the signal is already aborted,
+   * `startStream` rejects with `MP_INVALID_ARGUMENT`.
+   */
+  signal?: AbortSignal;
 }

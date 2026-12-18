@@ -4,7 +4,11 @@
  */
 import { ErrorCodes, MediaPipeError, toMediaPipeError } from "./errors.js";
 import { detectVideo, getEntry, prepareStream, type Entry } from "./engine.js";
+import { nextTimestamp, shouldProcessFrame } from "./lifecycle.js";
+import { assertOnResult, invalidArgument, normalizeStartStreamOptions } from "./validate.js";
 import type { FrameSource, ModelName, ResultFor, StartStreamOptions } from "./types.js";
+
+export { nextTimestamp, shouldProcessFrame };
 
 interface Handle<K extends ModelName> {
   entry: Entry;
@@ -14,7 +18,10 @@ interface Handle<K extends ModelName> {
   running: boolean;
   raf: number | null;
   lastMediaTime: number;
-  lastTs: number;
+  lastProcessedAt: number | null;
+  maxFps?: number;
+  signal?: AbortSignal;
+  detachAbort?: () => void;
   frames: number;
 }
 
@@ -25,14 +32,28 @@ export function videoHasNewFrame(readyState: number, currentTime: number, last: 
   return readyState >= 2 && currentTime !== last;
 }
 
-/** MediaPipe requires strictly increasing timestamps; wall clock + 1 does that. */
-export function nextTimestamp(now: number, last: number): number {
-  return Math.max(now, last + 1);
+export interface VideoElementLike {
+  readyState: number;
+  currentTime: number;
 }
 
-function hasNewFrame(source: FrameSource, last: number): boolean {
-  if (source instanceof HTMLVideoElement) {
-    return videoHasNewFrame(source.readyState, source.currentTime, last);
+/**
+ * `instanceof HTMLVideoElement` is only safe when the DOM global exists, and
+ * cross-realm videos fail it anyway; fall back to the two fields we need.
+ */
+export function isVideoElementLike(source: unknown): source is VideoElementLike {
+  if (typeof HTMLVideoElement !== "undefined" && source instanceof HTMLVideoElement) return true;
+  return (
+    typeof source === "object" &&
+    source !== null &&
+    typeof (source as VideoElementLike).readyState === "number" &&
+    typeof (source as VideoElementLike).currentTime === "number"
+  );
+}
+
+export function hasNewFrame(source: FrameSource | unknown, lastMediaTime: number): boolean {
+  if (isVideoElementLike(source)) {
+    return videoHasNewFrame(source.readyState, source.currentTime, lastMediaTime);
   }
   return true;
 }
@@ -42,6 +63,8 @@ function fail(taskId: string, h: Handle<ModelName>, e: unknown): void {
   h.running = false;
   if (h.raf !== null) cancelAnimationFrame(h.raf);
   h.raf = null;
+  h.detachAbort?.();
+  h.detachAbort = undefined;
   streams.delete(taskId);
   try {
     h.onError?.(err);
@@ -53,19 +76,24 @@ function fail(taskId: string, h: Handle<ModelName>, e: unknown): void {
 function tick(taskId: string): void {
   const h = streams.get(taskId);
   if (!h || !h.running) return;
+  if (h.signal?.aborted) {
+    stop(taskId);
+    return;
+  }
   h.raf = requestAnimationFrame(() => tick(taskId));
   if (!hasNewFrame(h.source, h.lastMediaTime)) return;
-  if (h.source instanceof HTMLVideoElement) h.lastMediaTime = h.source.currentTime;
+  const now = performance.now();
+  if (!shouldProcessFrame(now, h.lastProcessedAt, h.maxFps)) return;
+  if (isVideoElementLike(h.source)) h.lastMediaTime = h.source.currentTime;
 
-  const ts = nextTimestamp(performance.now(), h.lastTs);
   let result: ResultFor<ModelName>;
   try {
-    result = detectVideo(h.entry, h.source, ts);
+    result = detectVideo(h.entry, h.source, now);
   } catch (e) {
     fail(taskId, h, e);
     return;
   }
-  h.lastTs = ts;
+  h.lastProcessedAt = now;
   h.frames++;
   try {
     h.onResult(result);
@@ -80,6 +108,16 @@ export function start<K extends ModelName>(
   onResult: (r: ResultFor<K>) => void,
   opts: StartStreamOptions = {},
 ): Promise<void> {
+  let normalized: StartStreamOptions;
+  try {
+    assertOnResult(onResult);
+    normalized = normalizeStartStreamOptions(opts);
+    if (normalized.signal?.aborted) {
+      throw invalidArgument("signal", "is already aborted");
+    }
+  } catch (e) {
+    return Promise.reject(toMediaPipeError(e));
+  }
   let entry: Entry;
   try {
     entry = getEntry(taskId);
@@ -98,20 +136,34 @@ export function start<K extends ModelName>(
     entry,
     source,
     onResult,
-    onError: opts.onError,
+    onError: normalized.onError,
     running: true,
     raf: null,
     lastMediaTime: -1,
-    lastTs: 0,
+    lastProcessedAt: null,
+    maxFps: normalized.maxFps,
+    signal: normalized.signal,
     frames: 0,
   };
   streams.set(taskId, handle as Handle<ModelName>);
+  const signal = normalized.signal;
+  if (signal) {
+    const onAbort = () => {
+      stop(taskId);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    handle.detachAbort = () => signal.removeEventListener("abort", onAbort);
+  }
   return prepareStream(entry).then(
     () => {
+      if (signal?.aborted) {
+        stop(taskId);
+        throw invalidArgument("signal", "was aborted before the stream started");
+      }
       if (handle.running) tick(taskId);
     },
     (e) => {
-      streams.delete(taskId);
+      stop(taskId);
       throw toMediaPipeError(e);
     },
   );
@@ -124,6 +176,8 @@ export function stop(taskId: string): boolean {
   h.running = false;
   if (h.raf !== null) cancelAnimationFrame(h.raf);
   h.raf = null;
+  h.detachAbort?.();
+  h.detachAbort = undefined;
   streams.delete(taskId);
   return true;
 }

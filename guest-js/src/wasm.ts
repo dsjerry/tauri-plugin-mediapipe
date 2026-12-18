@@ -36,17 +36,36 @@ function nosimdFileset(): Fileset {
   };
 }
 
-/** True when the WebView can instantiate the SIMD probe module. */
-export async function supportsWasmSimd(): Promise<boolean> {
-  if (typeof WebAssembly === "undefined" || typeof WebAssembly.instantiate !== "function") {
-    return false;
+let simdSupport: Promise<boolean> | null = null;
+
+async function detectWasmSimd(): Promise<boolean> {
+  if (typeof WebAssembly === "undefined") return false;
+  // `validate()` checks the probe without compiling/instantiating it.
+  if (typeof WebAssembly.validate === "function") {
+    try {
+      return WebAssembly.validate(SIMD_PROBE);
+    } catch {
+      /* fall through to instantiate */
+    }
   }
+  if (typeof WebAssembly.instantiate !== "function") return false;
   try {
     await WebAssembly.instantiate(SIMD_PROBE);
     return true;
   } catch {
     return false;
   }
+}
+
+/** True when the WebView can instantiate the SIMD probe module (cached per process). */
+export function supportsWasmSimd(): Promise<boolean> {
+  if (!simdSupport) simdSupport = detectWasmSimd().catch(() => false);
+  return simdSupport;
+}
+
+/** Drops the cached SIMD probe result; intended for tests. */
+export function resetWasmSimdCache(): void {
+  simdSupport = null;
 }
 
 /**
