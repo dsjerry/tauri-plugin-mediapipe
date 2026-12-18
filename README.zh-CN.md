@@ -7,14 +7,14 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **当前状态：发布候选版（`1.0.0-rc.1`）。** `1.0.0-rc.1` 已发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe)，npm 侧发布在 **`next`** dist-tag 下；`latest` 仍指向 `0.1.0-alpha.3`。变更日志见 [CHANGELOG.md](./CHANGELOG.md)，冻结的 API 清单见 [docs/api-stability.md](./docs/api-stability.md)，发布流程见 [docs/releasing.md](./docs/releasing.md)。已端到端实现并在 macOS（Apple Silicon，WKWebView）上验证：每只手 21 个关键点、静态帧 17–20ms、视频流 65fps。**Windows 已验证** —— `windows-latest` 上的 CI 验收探针通过（WebView2，CPU delegate）：21 个关键点、手势与生命周期错误码都正确（见 [docs/e2e-probe.md](./docs/e2e-probe.md)）。**Linux 尚未验证** —— 探针能跑起来，但无头 CI runner 里的 WebKitGTK 拿不到 WebGL 上下文，推理无法启动。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
+> **当前状态：发布候选版（`1.0.0-rc.1`）。** 本仓库文档对应 `main` 的 **`1.0.0-rc.1`**。`1.0.0-rc.1` 已发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe)，npm 侧发布在 **`next`** dist-tag 下；`latest` 仍指向 **`0.1.0-alpha.3`**，该版本**缺少 §5 的模型管理 API**（`listModels`、`removeModel`、`downloadModel` 以及 `ensureModel` 的自愈行为）。要使用本文档描述的 API，请安装 `@next` / `--version 1.0.0-rc.1`。变更日志见 [CHANGELOG.md](./CHANGELOG.md)，冻结的 API 清单见 [docs/api-stability.md](./docs/api-stability.md)，发布流程见 [docs/releasing.md](./docs/releasing.md)。已端到端实现并在 macOS（Apple Silicon，WKWebView，GPU delegate）上验证：每只手 21 个关键点；示例实测（测量条件见 [docs/e2e-probe.md](./docs/e2e-probe.md)）：640×480 静态帧中位约 11 ms、合成视频流约 55 fps；M0 探针在自带的测量条件下得到中位 9 ms / 约 111 fps（[ADR-0001](./docs/adr-0001-engine-path.md)）。**Windows 已验证** —— `windows-latest` 上的 CI 验收探针通过（WebView2，CPU delegate）：21 个关键点、手势与生命周期错误码都正确，共享 runner 上约 74 ms/帧、约 14 fps（见 [docs/e2e-probe.md](./docs/e2e-probe.md)）。**Linux 尚未验证** —— 探针能跑起来，但无头 CI runner 里的 WebKitGTK 拿不到 WebGL 上下文，推理无法启动。架构决策见 [ADR-0001](./docs/adr-0001-engine-path.md)（WebView 内跑 WASM）。
 
 ## 为什么做这个
 
 今天在 Tauri 应用里用 [MediaPipe](https://ai.google.dev/edge/mediapipe)，每个人都得重新解决同一批问题：
 
 1. WebView 里的 WASM 运行时、`.task` 模型文件、资源路径、打包规则，全靠手工配置。
-2. 模型单个 4–9MB。提交进仓库会把它撑大；从 CDN 拉又违背离线原则。
+2. 模型单个约 7.5–8 MiB（7,819,105 B / 8,373,440 B）。提交进仓库会把它撑大；从 CDN 拉又违背离线原则。
 3. macOS 的 WKWebView 里 `getUserMedia` 不稳定，"在 JS 里直接开摄像头"不是一条能走的路。
 4. 初始化 / 任务生命周期 / 结果解析这些胶水代码人人重写一遍。
 
@@ -42,10 +42,16 @@ npm  install tauri-plugin-mediapipe@alpha       # JS 半边：你直接调用的
 # 1.0.0-rc.1 发布候选版（发布在 `next` dist-tag 下）：
 cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1
 npm  install tauri-plugin-mediapipe@next
+```
 
-# 或者跟 main 走、不用已发布的 alpha：
+`npm install tauri-plugin-mediapipe@alpha` 当前对应 **`0.1.0-alpha.3`**，没有 §5 的模型管理 API（`listModels`、`removeModel`、`downloadModel`）—— 要用本文档的 API 请装 `@next`。
+
+**想跟 `main` 走而不是用已发布版本：** Rust 半边可以用 `cargo add --git https://github.com/dsjerry/tauri-plugin-mediapipe tauri-plugin-mediapipe`，但 JS 半边**不能**用 `npm install git+https://github.com/dsjerry/tauri-plugin-mediapipe.git`：仓库根目录没有 `package.json`，且 `guest-js/dist` 被 gitignore。请本地构建 tarball：
+
+```bash
 cargo add --git https://github.com/dsjerry/tauri-plugin-mediapipe tauri-plugin-mediapipe
-npm  install git+https://github.com/dsjerry/tauri-plugin-mediapipe.git
+cd guest-js && npm ci && npm run build && npm pack   # 生成 tauri-plugin-mediapipe-<version>.tgz
+# 然后在你自己的应用里：npm install /path/to/tauri-plugin-mediapipe-<version>.tgz
 ```
 
 **一个开发服务器注意事项（Vite）：** 本包通过自身模块的相对路径定位 WASM 运行时，依赖预打包会破坏这个路径。`tauri dev` 时在 `vite.config.ts` 加上这一行即可；生产构建无需任何配置。
@@ -62,16 +68,16 @@ export default defineConfig({ optimizeDeps: { exclude: ["tauri-plugin-mediapipe"
 2. **本仓库的 GitHub Releases**（[发布页](https://github.com/dsjerry/tauri-plugin-mediapipe/releases)）—— 仅在授予了 `allow-download` 权限时。
 3. **MediaPipe 官方模型桶** —— release 资源不可用时的兜底。
 
-每个文件落盘前都会比对固定的 SHA256；不匹配则返回 `MP_MODEL_CORRUPT`，且不写入缓存。
+下载得到的字节在落盘前会比对固定的 SHA256：某个源的内容校验失败就会跳过并尝试下一个源，**所有**源都失败时返回 `MP_MODEL_DOWNLOAD_FAILED`。**本地已缓存**的文件大小或 SHA256 校验失败才是 `MP_MODEL_CORRUPT`（允许下载时 `ensureModel` 会删掉坏文件并重新下载完成自愈）。
 
 校验结果按**进程内缓存**：只要文件状态未变（大小、修改时间、inode / 变更时间），每次运行最多只会哈希一次，因此重复调用 `ensureModel` / `createTask` 不会反复哈希 8 MB。该缓存不落盘，因此冷启动时每个已缓存模型仍会校验一次（每个 8 MB 模型约 4 ms）—— 摘要校验在每次进程启动时依旧会执行。
 
 | 模型 | 大小 | SHA256 |
 |---|---|---|
-| `hand_landmarker` | 7.8 MB | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
-| `gesture_recognizer` | 8.0 MB | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
+| `hand_landmarker` | 7,819,105 B（≈ 7.5 MiB） | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
+| `gesture_recognizer` | 8,373,440 B（≈ 8.0 MiB） | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
 
-想做完全离线的应用，把文件预先放进数据目录（或自行打包并跳过 `ensureModel`）即可 —— 见[隐私与离线](#隐私与离线)。
+想做完全离线的应用，把文件预先放进缓存目录（即 `init()` 返回的 `modelsDir`，`<app_data_dir>/mediapipe/models`，文件名与上表一致）—— 见[隐私与离线](#隐私与离线)。
 
 ### 1. 注册插件（Rust 侧）
 
@@ -110,9 +116,12 @@ const task = await createTask("hand_landmarker", {
   minHandDetectionConfidence: 0.5,   // 可选：MediaPipe 检测阈值
   minHandPresenceConfidence: 0.5,
   minTrackingConfidence: 0.5,
+  warmup: true,                      // 默认 true：创建时跑一帧预热
+  cacheModelBytes: true,             // 默认 true：把约 8 MB 模型字节留在内存，供后续同类任务复用
 });
 // GPU → CPU 自动回退；task.delegate 告诉你实际用的是哪个。
-// 首次创建要编译 shader（冷启动数秒，之后约 150ms）。
+// 首次创建要编译 shader（冷启动数秒，之后约 150ms）；
+// warmup: false 会跳过预热帧（task.warmupMs 为 0）。
 
 const bitmap = await createImageBitmap(await fetch("/hand.jpg").then((r) => r.blob()));
 const result = await processFrame(task, bitmap);   // 传 Task 对象而不是 task.id，结果类型才完整
@@ -133,12 +142,15 @@ const video = document.querySelector("video") as HTMLVideoElement; // 由你的�
 
 await startStream(task, video, (result) => {
   drawSkeleton(result.hands[0]?.landmarks ?? []);   // 每处理完一帧就会调用
+}, {
+  // 某帧抛错时调用；之后流会停止。
+  onError: (e) => console.error("stream failed", e),
 });
 
 stopStream(task);                                   // 没有在跑的流时返回 false
 ```
 
-流式模式每个动画帧只处理最新的一帧 —— 不排队，所以消费再慢也不会累积延迟。非摄像头来源可以直接传 `<canvas>` / `ImageBitmap`。
+流式模式每个动画帧只处理最新的一帧 —— 不排队，所以消费再慢也不会累积延迟。`source`（`FrameSource`）支持 `HTMLVideoElement`、`HTMLCanvasElement`、`OffscreenCanvas`、`ImageBitmap`、`HTMLImageElement`。任务在流式处理期间，对同一任务调用 `processFrame(task, …)` 或重复 `startStream(task, …)` 都会以 `MP_STREAM_RUNNING` 拒绝 —— 需先 `stopStream`。
 
 ### 4. 手势识别 —— "Open_Palm"、"Victory"、"Thumb_Up"……
 
@@ -186,8 +198,8 @@ await downloadModel("hand_landmarker", {
 | `MP_PERMISSION_DENIED` | 被 Tauri capability / 权限拒绝 |
 | `MP_MODEL_MISSING` | 本地没有模型，且没有请求下载 |
 | `MP_DOWNLOAD_NOT_ALLOWED` | 本地没有模型，且缺少 `allow-download` 权限 |
-| `MP_MODEL_DOWNLOAD_FAILED` | 所有来源都失败（仓库 release、官方桶） |
-| `MP_MODEL_CORRUPT` | 大小或 SHA256 不匹配 —— 允许下载时 `ensureModel` 会自动重下，或手动删除 |
+| `MP_MODEL_DOWNLOAD_FAILED` | 所有来源都失败（仓库 release、官方桶），包括下载内容未通过 SHA256 校验 |
+| `MP_MODEL_CORRUPT` | 本地已缓存文件大小或 SHA256 校验失败 —— 允许下载时 `ensureModel` 会自愈重下，或手动删除 |
 | `MP_UNKNOWN_MODEL` | 不是 `hand_landmarker` / `gesture_recognizer` 之一 |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | id 不存在 / 任务已关闭 |
 | `MP_STREAM_RUNNING` | 任务正在流式处理时调用 `processFrame`，或同一任务重复开流 |
@@ -196,14 +208,14 @@ await downloadModel("hand_landmarker", {
 | `MP_ENGINE_INIT_FAILED` | GPU 和 CPU 两种 delegate 都启动失败 |
 | `MP_IO` / `MP_UNKNOWN` | 文件系统错误 / 上面没归一化的其他错误 |
 
-所有失败都是带 `.code` 的 `MediaPipeError`；`toMediaPipeError(e)` 可以把其他异常归一化成它。
+所有失败都是带 `.code` 的 `MediaPipeError`；`toMediaPipeError(e)` 可以把其他异常归一化成它。完整冻结列表见 [docs/api-stability.md §3](./docs/api-stability.md#3-mp_-error-codes)。
 
 ## 平台说明
 
 | 平台 | WebView | 说明 |
 |---|---|---|
-| macOS | WKWebView | **已验证** —— 640×480 静态帧 17–20ms，视频流 65fps，Apple Silicon |
-| Windows | WebView2（Chromium） | **CI 已验证** —— 验收探针在 `windows-latest` 上通过（CPU delegate，共享 runner 上约 74ms/帧、约 14fps） |
+| macOS | WKWebView | **已验证** —— Apple Silicon，GPU delegate，示例探针：640×480 静态帧中位约 11 ms、视频流约 55 fps；M0 探针（VIDEO 模式、640×480、GPU/WebGL）测得中位 9 ms / 约 111 fps。均为示例实测，条件见 [docs/e2e-probe.md](./docs/e2e-probe.md) 与 [ADR-0001](./docs/adr-0001-engine-path.md) |
+| Windows | WebView2（Chromium） | **CI 已验证** —— 验收探针在 `windows-latest` 上通过（WebView2，CPU delegate，共享 runner 上约 74 ms/帧、约 14 fps） |
 | Linux | WebKitGTK | **尚未验证。** npm 包同时带 SIMD 与 no-SIMD 两套 WASM，不支持 WebAssembly SIMD 的 WebView 也能启动（GPU 可能回退 CPU）。CI 探针在 Xvfb 下以 CPU delegate 运行，目前失败：无头 runner 里的 WebKitGTK 没有 WebGL 上下文（`GLctx.activeTexture`），而 MediaPipe 即使在 CPU delegate 下仍会碰到它 |
 
 平台结论背后是 [`examples/hand-demo`](./examples/hand-demo) 里的验收探针 —— 覆盖范围、自行运行方式、以及仍未验证的部分见 [docs/e2e-probe.md](./docs/e2e-probe.md)。
@@ -240,8 +252,37 @@ JS 侧把每一帧转成 `ImageBitmap` 调 `processFrame`，或者把帧画进 `
 
 - 推理**全部在本地**完成，任何一帧都不会离开这台机器。
 - 唯一的联网行为是可选的模型下载，由 `allow-download` 控制。去掉这条权限，应用就是完全离线的。
-- 想发布完全离线的应用：自己把 `.task` 文件打包进去，让 `ensureModel` 指向它们即可；插件两种情况都会做 SHA256 校验。
+- 想发布完全离线的应用：把两个 `.task` 文件随应用分发，并复制进 `init()` 报告的 `modelsDir`（`<app_data_dir>/mediapipe/models`），文件名与 manifest 一致（`hand_landmarker.task`、`gesture_recognizer.task`）。本地查找会用固定 SHA256 校验后直接使用，不触网；`ensureModel` 没有路径参数，所以没有别的“指向”方式。1.0 不支持自定义 `.task`。
 - `removeModel()` 只删除缓存模型文件，不碰帧数据或日志。
+
+## 前置条件
+
+| 需求 | 版本 / 说明 |
+|---|---|
+| Rust | MSRV **1.77**（`Cargo.toml` 的 `rust-version`）；建议用 stable |
+| Node.js | 包声明的最低要求是 **>= 18**（`engines`）；CI 与示例在 **Node 22** 上测试（npm 发布任务用 Node 24） |
+| Linux 系统库 | `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev`（Tauri v2 构建依赖；无头探针另需 `xvfb xauth dbus-x11`） |
+| Xcode command line tools | 仅 macOS |
+
+`examples/hand-demo` 通过 `file:../../guest-js` 引用仓库里的 `guest-js/`，它的 `prepare` 脚本会自动在 `guest-js/` 里执行 `npm ci` + `npm run build`。所以在示例里跑 `npm ci` 也会顺带安装并构建插件的 JS 半边 —— 首次会慢一些。
+
+下面的命令用 POSIX shell 写法（`MP_PROBE=1 npm run …`）。Windows 上在 PowerShell 用 `$env:MP_PROBE="1"; npm run tauri dev`，在 `cmd.exe` 用 `set MP_PROBE=1 && npm run tauri dev`；`scripts/run-probe.mjs` 在各平台写法一致。
+
+### 内容安全策略（CSP）
+
+示例的 `src-tauri/tauri.conf.json` 为了简单设置了 `"csp": null`。生产应用不应如此：MediaPipe 需要编译 WebAssembly，CSP 的 `script-src` 必须包含 `'wasm-unsafe-eval'`（以及 Tauri 的 IPC / asset 源）。最小可参考配置：
+
+```json
+{
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost blob: data:; media-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  }
+}
+```
+
+如果用 `init({ wasmBasePath })` 把 WASM 放到自己的源/CDN，请相应调整 `connect-src`；如果帧来自摄像头或 `canvas.captureStream()`，需在 `media-src` / `img-src` 里保留 `blob:`。模型下载发生在 Rust 侧，因此不需要在 `connect-src` 里列模型域名。
 
 ## 开发
 
@@ -256,10 +297,12 @@ MP_PROBE=1 MP_PROBE_MODELS=1 npm run tauri dev  # 额外验证删除 + 重新下
 node examples/hand-demo/scripts/run-probe.mjs   # 同一次验收，一行命令跑完
 ```
 
+示例的按钮、`MP_PROBE*` 变量含义以及如何当模板复用见 [examples/hand-demo/README.md](./examples/hand-demo/README.md)。
+
 `run-probe.mjs` 也是 CI 用的入口：负责安装、构建、跑探针，并把 `PROBE_RESULT` 那一行换算成退出码（0 = PASS，1 = FAIL，2 = 跑不起来，3 = 模型/引擎不可用）。在 Linux 上它会自动套上 `xvfb-run` + `dbus-run-session`。细节见 [docs/e2e-probe.md](./docs/e2e-probe.md)。
 
 示例通过 `path` / `file:` 直接引用仓库里的两个半边，不需要先发布。决策记录在 [`docs/`](./docs)，支撑决策的探针代码在 [`spike/`](./spike/README.md)。
 
 ## 许可证
 
-MIT © 2026 dsjerry。依赖 [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe)（Apache-2.0）。`.task` 模型文件由 Google 按其自身条款分发，不随本插件打包。
+MIT © 2026 dsjerry。依赖 [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe)（Apache-2.0）；npm 包中打包的 WASM 运行时按 Apache-2.0 再分发 —— 见 [guest-js/THIRD_PARTY_NOTICES.md](./guest-js/THIRD_PARTY_NOTICES.md)。`.task` 模型文件由 Google 按其自身条款分发，不随本插件打包。

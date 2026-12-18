@@ -7,14 +7,14 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **Status: release candidate (`1.0.0-rc.1`).** `1.0.0-rc.1` is published to [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and to npm under the **`next`** dist-tag; `latest` still points at `0.1.0-alpha.3`. Release notes: [CHANGELOG.md](./CHANGELOG.md) · frozen API surface: [docs/api-stability.md](./docs/api-stability.md) · release process: [docs/releasing.md](./docs/releasing.md). Implemented end to end and verified on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, 65 fps on a video stream. **Windows is verified** by the CI acceptance probe on `windows-latest` (WebView2, CPU delegate): 21 landmarks, correct gesture and lifecycle error codes (see [docs/e2e-probe.md](./docs/e2e-probe.md)). **Linux is not verified yet** — the probe runs there but WebKitGTK has no WebGL context in a headless CI runner, so inference cannot start. Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
+> **Status: release candidate (`1.0.0-rc.1`).** The docs in this repository describe `main` at **`1.0.0-rc.1`**. `1.0.0-rc.1` is published to [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and to npm under the **`next`** dist-tag; `latest` still points at **`0.1.0-alpha.3`**, which **lacks the §5 model-management APIs** (`listModels`, `removeModel`, `downloadModel` and the self-healing `ensureModel`). Install `@next` / `--version 1.0.0-rc.1` for the surface documented here. Release notes: [CHANGELOG.md](./CHANGELOG.md) · frozen API surface: [docs/api-stability.md](./docs/api-stability.md) · release process: [docs/releasing.md](./docs/releasing.md). Implemented end to end and verified on macOS (Apple Silicon, WKWebView, GPU delegate): 21 landmarks per hand; sample measurements (conditions in [docs/e2e-probe.md](./docs/e2e-probe.md)) — ~11 ms median per 640×480 static frame, ~55 fps on a synthetic video stream; the M0 spike saw 9 ms median / ~111 fps under its own conditions ([ADR-0001](./docs/adr-0001-engine-path.md)). **Windows is verified** by the CI acceptance probe on `windows-latest` (WebView2, CPU delegate): 21 landmarks, correct gesture and lifecycle error codes, ~74 ms per frame / ~14 fps on a shared runner (see [docs/e2e-probe.md](./docs/e2e-probe.md)). **Linux is not verified yet** — the probe runs there but WebKitGTK has no WebGL context in a headless CI runner, so inference cannot start. Architecture: [ADR-0001](./docs/adr-0001-engine-path.md) (WASM in WebView).
 
 ## Why
 
 Running [MediaPipe](https://ai.google.dev/edge/mediapipe) inside a Tauri app today means solving the same problems every time:
 
 1. The WASM runtime, `.task` model files, asset paths and bundling rules inside the WebView are all manual work.
-2. Model files are 4–9 MB each. Committing them bloats the repo; pulling them from a CDN breaks offline use.
+2. Model files are ~7.5–8 MiB each (`hand_landmarker.task` 7,819,105 B, `gesture_recognizer.task` 8,373,440 B). Committing them bloats the repo; pulling them from a CDN breaks offline use.
 3. `getUserMedia` is unreliable in WKWebView on macOS, so "just open the camera in JS" is not a plan.
 4. Everyone re-implements the same init / task lifecycle / result parsing glue.
 
@@ -42,10 +42,16 @@ npm  install tauri-plugin-mediapipe@alpha       # JS half:   the API you call, p
 # the 1.0.0-rc.1 release candidate (published under the `next` dist-tag):
 cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1
 npm  install tauri-plugin-mediapipe@next
+```
 
-# or track main instead of the published alpha:
+`npm install tauri-plugin-mediapipe@alpha` currently resolves to **`0.1.0-alpha.3`**, which does not have the §5 model-management APIs (`listModels`, `removeModel`, `downloadModel`) — use `@next` for the API documented here.
+
+**Tracking `main` instead of a published version:** the Rust half works with `cargo add --git https://github.com/dsjerry/tauri-plugin-mediapipe tauri-plugin-mediapipe`, but the JS half **cannot** be installed with `npm install git+https://github.com/dsjerry/tauri-plugin-mediapipe.git`: the repository root has no `package.json`, and `guest-js/dist` is gitignored. Build the tarball locally instead:
+
+```bash
 cargo add --git https://github.com/dsjerry/tauri-plugin-mediapipe tauri-plugin-mediapipe
-npm  install git+https://github.com/dsjerry/tauri-plugin-mediapipe.git
+cd guest-js && npm ci && npm run build && npm pack   # → tauri-plugin-mediapipe-<version>.tgz
+# then, in your app: npm install /path/to/tauri-plugin-mediapipe-<version>.tgz
 ```
 
 **One dev-server note (Vite):** the package locates its WASM runtime relative to its own module, which dependency pre-bundling would break. Add this to `vite.config.ts` for `tauri dev`; production builds need nothing.
@@ -69,16 +75,16 @@ The Rust half never touches frames; all inference happens in the WebView.
 2. **This repo's GitHub Releases** ([releases page](https://github.com/dsjerry/tauri-plugin-mediapipe/releases)) — only if the `allow-download` permission is granted.
 3. **Official MediaPipe model bucket** — fallback if the release asset is unavailable.
 
-Every file is verified against a pinned SHA256 before it is written to disk; a mismatch yields `MP_MODEL_CORRUPT` and nothing is cached.
+Downloaded bytes are verified against the pinned SHA256 before anything is written to disk: a source whose bytes do not match is skipped and the next source is tried, and if **every** source fails the call rejects with `MP_MODEL_DOWNLOAD_FAILED`. A **locally cached** file that fails size or SHA256 verification instead yields `MP_MODEL_CORRUPT` (`ensureModel` self-heals it by removing the file and re-downloading when downloads are allowed).
 
 Verification results are cached **per process**: a file whose on-disk state is unchanged (size, modification time, inode/change time) is hashed at most once per run, so repeated `ensureModel` / `createTask` calls do not re-hash 8 MB. The cache is not persisted, so a cold start re-verifies each cached model once (~4 ms per 8 MB model) — the digest is still checked on every process launch.
 
 | Model | Size | SHA256 |
 |---|---|---|
-| `hand_landmarker` | 7.8 MB | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
-| `gesture_recognizer` | 8.0 MB | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
+| `hand_landmarker` | 7,819,105 B (≈ 7.5 MiB) | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
+| `gesture_recognizer` | 8,373,440 B (≈ 8.0 MiB) | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
 
-To ship a fully offline app, pre-place the files in the data directory (or bundle them and skip `ensureModel`) — see [Privacy & offline](#privacy--offline).
+To ship a fully offline app, pre-place the files in the cache directory (`modelsDir` returned by `init()`, i.e. `<app_data_dir>/mediapipe/models`, keeping the file names above) — see [Privacy & offline](#privacy--offline).
 
 ### 1. Register the plugin (Rust)
 
@@ -117,9 +123,12 @@ const task = await createTask("hand_landmarker", {
   minHandDetectionConfidence: 0.5,   // optional MediaPipe thresholds
   minHandPresenceConfidence: 0.5,
   minTrackingConfidence: 0.5,
+  warmup: true,                      // default true: run one dummy frame at creation
+  cacheModelBytes: true,             // default true: keep the ~8 MB model bytes in memory for later tasks
 });
 // GPU → CPU fallback is automatic; `task.delegate` tells you what you got.
-// First creation compiles shaders (several seconds cold, ~150 ms afterwards).
+// First creation compiles shaders (several seconds cold, ~150 ms afterwards);
+// `warmup: false` skips the dummy frame (task.warmupMs becomes 0).
 
 const bitmap = await createImageBitmap(await fetch("/hand.jpg").then((r) => r.blob()));
 const result = await processFrame(task, bitmap);   // pass the Task, not task.id, for a typed result
@@ -140,12 +149,15 @@ const video = document.querySelector("video") as HTMLVideoElement; // fed by you
 
 await startStream(task, video, (result) => {
   drawSkeleton(result.hands[0]?.landmarks ?? []);   // runs for every processed frame
+}, {
+  // Called when a frame throws; the stream stops afterwards.
+  onError: (e) => console.error("stream failed", e),
 });
 
 stopStream(task);                                   // returns false if nothing was running
 ```
 
-The stream processes only the latest frame on each animation tick — nothing is queued, so a slow consumer never builds latency. Pass a `<canvas>`/`ImageBitmap` instead of a `<video>` for non-camera sources.
+The stream processes only the latest frame on each animation tick — nothing is queued, so a slow consumer never builds latency. `source` (`FrameSource`) can be an `HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap` or `HTMLImageElement`. While a task is streaming, `processFrame(task, …)` on the same task and a second `startStream(task, …)` both reject with `MP_STREAM_RUNNING` — call `stopStream` first.
 
 ### 4. Gesture recognizer — "Open_Palm", "Victory", "Thumb_Up", …
 
@@ -193,8 +205,8 @@ Every rejection carries a stable code with the `MP_` prefix, so you can branch o
 | `MP_PERMISSION_DENIED` | A Tauri capability/permission rejected the command |
 | `MP_MODEL_MISSING` | Model not cached and download was not requested |
 | `MP_DOWNLOAD_NOT_ALLOWED` | Model not cached and the `allow-download` permission is missing |
-| `MP_MODEL_DOWNLOAD_FAILED` | Every source failed (repo release, then official bucket) |
-| `MP_MODEL_CORRUPT` | Size or SHA256 mismatch — `ensureModel` re-downloads when allowed, or remove the file yourself |
+| `MP_MODEL_DOWNLOAD_FAILED` | Every source failed (repo release, then official bucket), including downloaded bytes that failed SHA256 verification |
+| `MP_MODEL_CORRUPT` | A locally cached file failed the size/SHA256 check — `ensureModel` self-heals by re-downloading when allowed, or remove the file yourself |
 | `MP_UNKNOWN_MODEL` | Not one of `hand_landmarker` / `gesture_recognizer` |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
 | `MP_STREAM_RUNNING` | `processFrame` while that task is streaming, or a second stream for the same task |
@@ -203,14 +215,14 @@ Every rejection carries a stable code with the `MP_` prefix, so you can branch o
 | `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed to start |
 | `MP_IO` / `MP_UNKNOWN` | Filesystem failure / anything not normalized above |
 
-All rejections are `MediaPipeError` instances with `.code`; `toMediaPipeError(e)` normalizes anything else.
+All rejections are `MediaPipeError` instances with `.code`; `toMediaPipeError(e)` normalizes anything else. The full frozen list lives in [docs/api-stability.md §3](./docs/api-stability.md#3-mp_-error-codes).
 
 ## Platform notes
 
 | Platform | WebView | Notes |
 |---|---|---|
-| macOS | WKWebView | **Verified** — 17–20 ms per 640×480 static frame, 65 fps stream, Apple Silicon |
-| Windows | WebView2 (Chromium) | **Verified in CI** — the acceptance probe passes on `windows-latest` (CPU delegate, ~74 ms per frame, ~14 fps on a shared runner) |
+| macOS | WKWebView | **Verified** — Apple Silicon, GPU delegate, example probe: ~11 ms median per 640×480 static frame, ~55 fps stream; the M0 spike (VIDEO mode, 640×480, GPU/WebGL) measured 9 ms median / ~111 fps. Sample measurements, conditions in [docs/e2e-probe.md](./docs/e2e-probe.md) and [ADR-0001](./docs/adr-0001-engine-path.md) |
+| Windows | WebView2 (Chromium) | **Verified in CI** — the acceptance probe passes on `windows-latest` (WebView2, CPU delegate, shared runner: ~74 ms per frame, ~14 fps) |
 | Linux | WebKitGTK | **Not yet verified.** The package ships both SIMD and no-SIMD WASM builds, so a WebView without WebAssembly SIMD still starts (GPU may fall back to CPU). The CI probe runs under Xvfb with the CPU delegate and currently fails: WebKitGTK in a headless runner has no WebGL context (`GLctx.activeTexture`), which MediaPipe still touches even on the CPU delegate |
 
 Platform claims are backed by the acceptance probe in [`examples/hand-demo`](./examples/hand-demo) — see [docs/e2e-probe.md](./docs/e2e-probe.md) for what it covers, how to run it yourself, and what is still unverified.
@@ -247,8 +259,37 @@ On the JS side, turn each frame into an `ImageBitmap` and call `processFrame`, o
 
 - Inference runs **entirely on-device**. No frame ever leaves the machine.
 - The only network access is the optional model download, guarded by `allow-download`. Remove that permission and the app is fully offline.
-- To ship a fully offline app: bundle the `.task` files yourself and point `ensureModel` at them; the plugin verifies SHA256 either way.
+- To ship a fully offline app: ship the two `.task` files with your app and copy them into the directory `init()` reports as `modelsDir` (`<app_data_dir>/mediapipe/models`), keeping the manifest file names (`hand_landmarker.task`, `gesture_recognizer.task`). The local lookup verifies them against the pinned SHA256 and uses them without any network access; `ensureModel` has no path argument, so there is nothing else to point at. Custom `.task` files are not supported in 1.0.
 - `removeModel()` deletes only the cached model file; it never touches frames or logs.
+
+## Prerequisites
+
+| Requirement | Version / note |
+|---|---|
+| Rust | MSRV **1.77** (`rust-version` in `Cargo.toml`); stable toolchain recommended |
+| Node.js | **>= 18** is the package's declared `engines` floor; CI and the example are tested on **Node 22** (Node 24 for the npm publish job) |
+| Linux system libraries | `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev` (Tauri v2 build deps; add `xvfb xauth dbus-x11` for the headless probe) |
+| Xcode command line tools | macOS only |
+
+`examples/hand-demo` is linked to this repository's `guest-js/` through `file:../../guest-js`, and its `prepare` script runs `npm ci` + `npm run build` **inside `guest-js/`** automatically. Installing the example therefore also installs and builds the JS half of the plugin — expect the first `npm ci` in `examples/hand-demo` to take longer.
+
+Environment variables in the commands below use POSIX shell syntax (`MP_PROBE=1 npm run …`). On Windows, use `$env:MP_PROBE="1"; npm run tauri dev` in PowerShell or `set MP_PROBE=1 && npm run tauri dev` in `cmd.exe`; `scripts/run-probe.mjs` works unchanged everywhere.
+
+### Content Security Policy (CSP)
+
+The example's `src-tauri/tauri.conf.json` sets `"csp": null` to keep the demo simple. A production app should not: MediaPipe compiles WebAssembly, so the CSP needs `'wasm-unsafe-eval'` in `script-src` (plus the Tauri IPC/asset sources). A minimal starting point:
+
+```json
+{
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost blob: data:; media-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  }
+}
+```
+
+Adjust `connect-src` if `init({ wasmBasePath })` serves the WASM files from your own origin/CDN, and add `blob:` to `media-src`/`img-src` if you feed frames from a camera or `canvas.captureStream()`. The plugin downloads models in Rust, so model downloads do not need a `connect-src` entry for the model hosts.
 
 ## Development
 
@@ -263,10 +304,12 @@ MP_PROBE=1 MP_PROBE_MODELS=1 npm run tauri dev  # also delete+re-download a mode
 node examples/hand-demo/scripts/run-probe.mjs   # the same acceptance run as one command
 ```
 
+See [examples/hand-demo/README.md](./examples/hand-demo/README.md) for the demo's controls, the `MP_PROBE*` variables and how to reuse it as a template.
+
 `run-probe.mjs` is the entry point CI uses too: it installs, builds, runs the probe and turns the `PROBE_RESULT` line into an exit code (0 = PASS, 1 = FAIL, 2 = harness error, 3 = model/engine unavailable). On Linux it wraps the app in `xvfb-run` + `dbus-run-session` automatically. Full details: [docs/e2e-probe.md](./docs/e2e-probe.md).
 
 The example links both halves from the repo (`path` / `file:`), so nothing needs publishing first. Decision records live in [`docs/`](./docs); the engine-path probes behind them in [`spike/`](./spike/README.md).
 
 ## License
 
-MIT © 2026 dsjerry. Depends on [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) (Apache-2.0). The `.task` model files are distributed by Google under their own terms and are not bundled with this plugin.
+MIT © 2026 dsjerry. Depends on [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) (Apache-2.0); the WASM runtime bundled in the npm package is redistributed under Apache-2.0 — see [guest-js/THIRD_PARTY_NOTICES.md](./guest-js/THIRD_PARTY_NOTICES.md). The `.task` model files are distributed by Google under their own terms and are not bundled with this plugin.

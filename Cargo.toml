@@ -6,11 +6,19 @@ edition = "2021"
 rust-version = "1.77"
 license = "MIT"
 repository = "https://github.com/dsjerry/tauri-plugin-mediapipe"
+homepage = "https://github.com/dsjerry/tauri-plugin-mediapipe"
 readme = "README.md"
 keywords = ["tauri", "tauri-plugin", "mediapipe", "hand-landmark", "gesture-recognition"]
 categories = ["gui", "multimedia", "api-bindings"]
 links = "tauri-plugin-mediapipe"
-exclude = ["examples/", "spike/", "guest-js/", "permissions/schemas/"]
+exclude = [
+    "examples/",
+    "spike/",
+    "guest-js/",
+    ".github/",
+    "tests/",
+    "permissions/schemas/",
+]
 
 [dependencies]
 tauri = { version = "2" }

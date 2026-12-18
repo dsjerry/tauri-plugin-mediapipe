@@ -1,8 +1,10 @@
 /**
- * Automated acceptance run (M2–M4). Started with `?probe=1` when the dev
- * server was launched with MP_PROBE=1 so that REPORT: lines reach the terminal.
+ * Automated acceptance run (M2–M4). Enabled by `MP_PROBE=1` on the Vite dev
+ * server, which injects `window.__MP_PROBE` into index.html (see vite.config.ts);
+ * main.ts then loads this module instead of wiring the buttons. The window opens
+ * the bare devUrl from tauri.conf.json, so no query string is involved.
  *
- *   tauri dev   →  REPORT: {"step": …} lines, then REPORT: PROBE_RESULT {…}
+ *   MP_PROBE=1 npm run tauri dev  →  REPORT: {"step": …} lines, then REPORT: PROBE_RESULT {…}
  */
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -88,6 +90,11 @@ async function report(obj: unknown): Promise<void> {
 }
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+/** Nearest-rank p95 of a non-empty sample. */
+const p95 = (xs: number[]) => {
+  const sorted = [...xs].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.ceil(0.95 * sorted.length) - 1)];
+};
 
 async function handBitmap() {
   const blob = await fetch("/hand.jpg").then((r) => r.blob());
@@ -184,14 +191,33 @@ export async function runProbe() {
       lat.push(performance.now() - t);
     }
     const h0 = first.hands[0];
+    // Normalized landmarks should sit in [0, 1] over the input frame; allow a
+    // small margin for points just outside the frame edge, and require finite z.
+    const coordInRange = (v: number) => Number.isFinite(v) && v >= -0.2 && v <= 1.2;
+    const landmarksInRange =
+      first.hands.length > 0 &&
+      first.hands.every(
+        (h) =>
+          h.landmarks.length === 21 &&
+          h.landmarks.every((l) => coordInRange(l.x) && coordInRange(l.y) && Number.isFinite(l.z)),
+      );
+    const handednessScoreValid =
+      typeof h0?.handednessScore === "number" &&
+      Number.isFinite(h0.handednessScore) &&
+      h0.handednessScore >= 0 &&
+      h0.handednessScore <= 1;
     await step("static", {
       hands: first.hands.length,
       landmarksPerHand: h0?.landmarks.length ?? 0,
       handedness: h0?.handedness,
+      handednessScore: h0?.handednessScore,
+      handednessScoreValid,
+      landmarksInRange,
       wrist: h0?.landmarks[0],
       middleTip: h0?.landmarks[12],
       medianMs: +median(lat).toFixed(2),
-      p95Ms: +[...lat].sort((a, b) => a - b)[9].toFixed(2),
+      p95Ms: +p95(lat).toFixed(2),
+      maxMs: +Math.max(...lat).toFixed(2),
       res720: await (async () => {
         const c = document.createElement("canvas");
         c.width = 720; c.height = 480;
@@ -309,6 +335,16 @@ export async function runProbe() {
       });
     }
 
+    const gestureConfidenceValid =
+      gr.gestures.length > 0 &&
+      gr.gestures.every(
+        (g) =>
+          typeof g.categoryName === "string" &&
+          g.categoryName.length > 0 &&
+          Number.isFinite(g.score) &&
+          g.score > 0 &&
+          g.score <= 1,
+      );
     await step("gesture", {
       missingBefore: gestureMissing,
       status: gs.status,
@@ -317,6 +353,7 @@ export async function runProbe() {
       warmupMs: gesture.warmupMs,
       ensureMs: Math.round(performance.now() - t0),
       gestures: gr.gestures.map((g) => `${g.categoryName}:${g.score.toFixed(2)}@${g.handIndex}`),
+      gestureConfidenceValid,
       hands: gr.hands.length,
       concurrentHandTaskStillWorks: hr.hands.length,
       gestureTaskStillWorks: gr2.gestures.length,
@@ -364,11 +401,17 @@ export async function runProbe() {
     const pass =
       S.static.landmarksPerHand === 21 &&
       S.static.hands >= 1 &&
+      S.static.landmarksInRange === true &&
+      S.static.handednessScoreValid === true &&
       S.static.medianMs < perf.maxMedianMs &&
-      Math.max(S.stream.fpsFirstHalf, S.stream.fpsSecondHalf) >= perf.minFps &&
+      // Both halves of the soak must reach the budget: a fast first half cannot
+      // mask a stream that degrades in the second half.
+      Math.min(S.stream.fpsFirstHalf, S.stream.fpsSecondHalf) >= perf.minFps &&
+      S.static.p95Ms >= S.static.medianMs &&
       S.stream.framesAfterStop === 0 &&
       S.stream.stopReturned === true &&
       S.gesture.gestures.length > 0 &&
+      S.gesture.gestureConfidenceValid === true &&
       S.gesture.concurrentHandTaskStillWorks === 1 &&
       S.gesture.gestureTaskStillWorks === 1 &&
       (!testModelCache ||

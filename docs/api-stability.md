@@ -126,8 +126,8 @@ values below.
 | `MP_NOT_INITIALIZED` | frozen | guest | `init()` has not been called (or the Rust side has no cache dir yet). |
 | `MP_INIT_FAILED` | frozen | guest | The WASM runtime could not be loaded, or the `init` IPC call failed. |
 | `MP_MODEL_MISSING` | frozen | Rust | The model is not in the local cache. |
-| `MP_MODEL_CORRUPT` | frozen | Rust | Size or SHA256 mismatch — nothing is cached. |
-| `MP_MODEL_DOWNLOAD_FAILED` | frozen | Rust | Every download source failed. |
+| `MP_MODEL_CORRUPT` | frozen | Rust | A locally cached file failed the size/SHA256 check — nothing is treated as cached. `ensureModel` removes it and re-downloads when downloads are allowed. |
+| `MP_MODEL_DOWNLOAD_FAILED` | frozen | Rust | Every download source failed, including downloaded bytes that failed SHA256 verification. |
 | `MP_DOWNLOAD_NOT_ALLOWED` | frozen | guest | The download was refused: add `mediapipe:allow-download` or pre-place the file. |
 | `MP_UNKNOWN_MODEL` | frozen | Rust | The model name is not in the manifest. |
 | `MP_TASK_NOT_FOUND` | frozen | guest | No task with that id exists. |
@@ -193,7 +193,7 @@ them, and adding them later is allowed (they are not removals).
 
 | Not in 1.0 | Why |
 | --- | --- |
-| **Training / custom models** | The plugin ships two fixed, SHA256-pinned MediaPipe `.task` bundles (`hand_landmarker`, `gesture_recognizer`). Custom or fine-tuned models cannot be loaded: `createTask()` only accepts a `ModelName`, and every cached file is verified against the pinned digest of the manifest. Bundling your own `.task` file and pointing `ensureModel` at it is explicitly *not* supported in 1.0. |
+| **Training / custom models** | The plugin ships two fixed, SHA256-pinned MediaPipe `.task` bundles (`hand_landmarker`, `gesture_recognizer`). Custom or fine-tuned models cannot be loaded: `createTask()` only accepts a `ModelName`, and every cached file is verified against the pinned digest of the manifest. Bundling your own `.task` file is explicitly *not* supported in 1.0: there is no API to register a custom model or a model path. |
 | **AI Edge LLM inference** | No LLM / prompt / text-generation surface exists. The plugin is hand-landmark and gesture recognition only. MediaPipe LLM Inference is not integrated and is not part of the 1.0 contract. |
 | **Non-Tauri web builds** | The plugin needs the Tauri IPC bridge (`plugin:mediapipe\|…`) and the Rust half for the model cache. In a plain web build use the official `@mediapipe/tasks-vision` package directly. |
 | **Camera capture** | The plugin does **not** open a camera and does not own a video source. The caller supplies a `FrameSource` (`HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap`, `HTMLImageElement`). Getting frames from a webcam is the app's job, including the permission prompt. |

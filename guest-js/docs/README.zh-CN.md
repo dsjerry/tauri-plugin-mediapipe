@@ -2,20 +2,22 @@
 
 **为 [Tauri v2](https://v2.tauri.app) 提供 MediaPipe 手部关键点与手势识别 —— WASM 接线、模型分发、任务生命周期都已替你做完。**
 
-[English](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) | [简体中文](https://www.npmjs.com/package/tauri-plugin-mediapipe)
+[English](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) | [简体中文](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 
-> **状态：发布候选版（`1.0.0-rc.1`，发布在 npm 的 `next` dist-tag 下）。** 已在 macOS（Apple Silicon，WKWebView）端到端验证：单手 21 个关键点、单张静态帧 17–20 ms、视频流约 65 fps。**Windows 已验证** —— `windows-latest` 上的 CI 验收探针通过（WebView2，CPU delegate）。**Linux 尚未验证** —— 无头 CI runner 里的 WebKitGTK 没有 WebGL 上下文，推理无法启动。
+> **状态：发布候选版（`1.0.0-rc.1`，发布在 npm 的 `next` dist-tag 下）。** 本文档对应 `main` 的 **`1.0.0-rc.1`**。npm 的 `latest` 仍指向 **`0.1.0-alpha.3`**，该版本**缺少模型管理 API**（`listModels`、`removeModel`、`downloadModel` 以及 `ensureModel` 的自愈行为）—— 请安装 `@next` 使用本文档描述的 API。已在 macOS（Apple Silicon，WKWebView，GPU delegate）端到端验证：单手 21 个关键点；示例实测（条件见 [docs/e2e-probe.md](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/e2e-probe.md)）：640×480 静态帧中位约 11 ms、视频流约 55 fps。**Windows 已验证** —— `windows-latest` 上的 CI 验收探针通过（WebView2，CPU delegate，共享 runner 上约 74 ms/帧、约 14 fps）。**Linux 尚未验证** —— 无头 CI runner 里的 WebKitGTK 没有 WebGL 上下文，推理无法启动。
 
 这个 npm 包是插件的**JS 半边**。Tauri v2 插件永远是成对发布的，所以还需要同名的 Rust crate：
 
 ```bash
 cargo add tauri-plugin-mediapipe
-npm  install tauri-plugin-mediapipe@alpha
+npm  install tauri-plugin-mediapipe@next   # 1.0.0-rc.1 发布候选版 —— 本文档描述的 API
 
-# 1.0.0-rc.1 发布候选版（发布在 `next` dist-tag 下）：
-cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1
-npm  install tauri-plugin-mediapipe@next
+# `@alpha` 当前对应当 0.1.0-alpha.3，没有 listModels/removeModel/downloadModel：
+# cargo add tauri-plugin-mediapipe --version 0.1.0-alpha.3
+# npm  install tauri-plugin-mediapipe@alpha
 ```
+
+Rust crate 与 npm 包必须同版本。跟 `main` 走没有可用的 `npm install git+…` 路径：仓库根目录没有 `package.json`，`guest-js/dist` 又被 gitignore —— 请本地构建 tarball（`cd guest-js && npm ci && npm run build && npm pack`）。
 
 | 半边 | 负责什么 |
 |---|---|
@@ -59,17 +61,19 @@ fn main() {
 }
 ```
 
-`mediapipe:default` 覆盖所有只在本地磁盘上操作的能力（init、查本地缓存模型、读取模型）。`mediapipe:allow-download` 是**唯一**允许插件联网的权限，去掉它应用就完全离线。推理与视频流不需要任何权限。
+`mediapipe:default` 覆盖所有只在本地磁盘上操作的能力（init、查本地缓存模型、读取、**列出 / 删除**缓存模型）。`mediapipe:allow-download` 是**唯一**允许插件联网的权限，去掉它应用就完全离线。推理与视频流不需要任何权限。
 
 ### 4. 模型
 
-`.task` 文件不打进包里（单个 4–9 MB）。`ensureModel()` 的解析顺序：
+`.task` 文件不打进包里（`hand_landmarker` 7,819,105 B ≈ 7.5 MiB，`gesture_recognizer` 8,373,440 B ≈ 8.0 MiB）。`ensureModel()` 的解析顺序：
 
 1. **应用数据目录里的本地副本** → 直接用，完全离线可用。
 2. **本仓库的 GitHub Releases** → 仅在授予 `allow-download` 时。
 3. **MediaPipe 官方模型桶** → 兜底。
 
-每个文件写入磁盘前都做 SHA256 校验，不匹配会以 `MP_MODEL_CORRUPT` 失败且不缓存任何东西。完整模型表见[仓库 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md#模型--从哪里来)。
+下载得到的字节在落盘前做 SHA256 校验：某个源的字节不匹配就跳过并尝试下一个源，所有源都失败时以 `MP_MODEL_DOWNLOAD_FAILED` 拒绝。**本地已缓存**的文件大小/SHA256 校验失败才是 `MP_MODEL_CORRUPT`（允许下载时 `ensureModel` 会删掉并重新下载）。完整模型表见[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md#模型从哪来)。
+
+想离线发布，将两个 `.task` 文件复制进 `init()` 返回的 `modelsDir`（`<app_data_dir>/mediapipe/models`，文件名与 manifest 一致）即可；`ensureModel` 没有路径参数。1.0 不支持自定义 `.task`。
 
 ## 快速开始
 
@@ -104,12 +108,14 @@ const video = document.querySelector("video") as HTMLVideoElement; // 由你自�
 
 await startStream(task, video, (result) => {
   drawSkeleton(result.hands[0]?.landmarks ?? []);  // 每处理一帧回调一次
+}, {
+  onError: (e) => console.error("stream failed", e), // 某帧抛错时调用；之后流会停止
 });
 
 stopStream(task);                                  // 没有在跑的任务时返回 false
 ```
 
-每个动画帧只取最新一帧处理、不排队，所以消费端再慢也不会累积延迟。非摄像头来源可以传 `<canvas>` 或 `ImageBitmap` 代替 `<video>`。
+每个动画帧只取最新一帧处理、不排队，所以消费端再慢也不会累积延迟。`FrameSource` 为 `HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | HTMLImageElement`。任务在流式处理期间，对同一任务调 `processFrame(task, …)` 或重复 `startStream(task, …)` 会以 `MP_STREAM_RUNNING` 拒绝。
 
 ### 手势 → “Open_Palm”、“Victory”、“Thumb_Up” …
 
@@ -153,13 +159,15 @@ await downloadModel("hand_landmarker", {
 | `listModels()` | 返回清单 + 每个模型的缓存状态（只读磁盘） |
 | `removeModel(name)` | 删除已缓存的模型文件（只动磁盘） |
 | `createTask(kind, options?)` | 创建 `hand_landmarker` / `gesture_recognizer` 任务 |
-| `processFrame(task, source)` | 单帧推理，source 支持 `ImageBitmap` / `HTMLVideoElement` / `HTMLCanvasElement` |
-| `startStream(task, source, cb)` | 按动画帧推理最新可用的一帧 |
+| `processFrame(task, source)` | 单帧推理，source 支持任意 `FrameSource`（`HTMLVideoElement`、`HTMLCanvasElement`、`OffscreenCanvas`、`ImageBitmap`、`HTMLImageElement`） |
+| `startStream(task, source, cb, opts?)` | 按动画帧推理最新可用的一帧；`opts.onError(e)` 在帧抛错时触发并停止流 |
 | `stopStream(task)` | 停止该任务的流 |
 | `closeTask(task)` | 释放 WASM 图 |
 | `dispose()` | 关闭所有任务并释放引擎 |
 
-`createTask` 选项：`numHands`、`delegate`、`minHandDetectionConfidence`、`minHandPresenceConfidence`、`minTrackingConfidence`、`warmup`（默认 `true`）、`cacheModelBytes`（默认 `true`）。
+`createTask` 选项：`numHands`、`delegate`、`minHandDetectionConfidence`、`minHandPresenceConfidence`、`minTrackingConfidence`、`warmup`（默认 `true` —— 创建时跑一帧预热，让首帧更快；跳过时 `task.warmupMs` 为 `0`）、`cacheModelBytes`（默认 `true` —— 把约 8 MB 模型字节留在内存，后续同类任务免去 IPC 读取；设为 `false` 可省内存）。
+
+`startStream(task, source, onResult, opts?)` 支持 `StartStreamOptions.onError?: (e: unknown) => void`，某帧抛错时调用，随后流停止。
 
 类型：`HandResult`、`GestureResult`、`Task<K>`、`ModelEntry`、`InitInfo`、`MediaPipeError`、`ErrorCodes`。
 
@@ -174,21 +182,25 @@ await downloadModel("hand_landmarker", {
 | `MP_PERMISSION_DENIED` | 被 Tauri capability / 权限拒绝 |
 | `MP_MODEL_MISSING` | 模型未缓存且未请求下载 |
 | `MP_DOWNLOAD_NOT_ALLOWED` | 模型未缓存且缺少 `allow-download` 权限 |
-| `MP_MODEL_DOWNLOAD_FAILED` | 两个来源都失败 |
-| `MP_MODEL_CORRUPT` | 大小或 SHA256 不匹配 —— 允许下载时 `ensureModel` 会自动重下 |
+| `MP_MODEL_DOWNLOAD_FAILED` | 所有来源都失败（仓库 release、官方桶），包括下载内容未通过 SHA256 校验 |
+| `MP_MODEL_CORRUPT` | 本地已缓存文件大小/SHA256 校验失败 —— 允许下载时 `ensureModel` 会自动重下完成自愈 |
 | `MP_UNKNOWN_MODEL` | 不是 `hand_landmarker` / `gesture_recognizer` |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | id 不存在 / 任务已关闭 |
 | `MP_STREAM_RUNNING` | 任务正在流式处理时调用 `processFrame`，或同一任务重复开流 |
+| `MP_STREAM_NOT_RUNNING` | 内部 VIDEO 模式不匹配（不是“流已暂停”） |
 | `MP_INVALID_ARGUMENT` | `numHands`、`delegate` 或置信度阈值超范围 |
 | `MP_ENGINE_INIT_FAILED` | GPU **与** CPU 两种 delegate 都启动失败 |
+| `MP_IO` / `MP_UNKNOWN` | 文件系统错误 / 上面没归一化的其他错误 |
+
+完整冻结列表见 [docs/api-stability.md §3](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md#3-mp_-error-codes)。
 
 ## 平台支持
 
 | 平台 | WebView | 状态 |
 |---|---|---|
-| macOS | WKWebView | 已验证 —— 640×480 单帧 17–20 ms，视频流 65 fps |
-| Windows | WebView2 | 尚未实测 |
-| Linux | WebKitGTK | 尚未实测；同时内置 SIMD 与 no-SIMD 两套 WASM，老 WebView 也能启动（GPU 可能回退 CPU） |
+| macOS | WKWebView | 已验证 —— Apple Silicon，GPU delegate：640×480 单帧中位约 11 ms，视频流约 55 fps（示例实测，条件见 [docs/e2e-probe.md](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/e2e-probe.md)） |
+| Windows | WebView2 | CI 已验证（`windows-latest`，CPU delegate，共享 runner 上约 74 ms/帧、约 14 fps） |
+| Linux | WebKitGTK | 尚未验证；无头 CI WebKitGTK 没有 WebGL 上下文。同时内置 SIMD 与 no-SIMD 两套 WASM，老 WebView 也能启动（GPU 可能回退 CPU） |
 
 ## 说明
 
@@ -196,8 +208,8 @@ await downloadModel("hand_landmarker", {
 - **隐私。** 没有任何一帧离开本机；唯一的联网行为是可选的模型下载。
 - **WASM 运行时。** `init()` 会探测 WebAssembly SIMD，选用 `vision_wasm_internal.*` 或 `vision_wasm_nosimd_internal.*`；两套都在包里。想自己托管时传 `{ wasmBasePath }`。
 
-完整文档、架构决策（ADR-0001：WASM in WebView）、摄像头方案与基准数据：**[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [English docs](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.md)
+完整文档、架构决策（ADR-0001：WASM in WebView）、摄像头方案与基准数据：**[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [English docs](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.md) · [本包英文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md)
 
 ## 许可
 
-MIT © 2026 dsjerry。依赖 [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe)（Apache-2.0）。`.task` 模型文件由 Google 按其条款分发，不随本包提供。
+MIT © 2026 dsjerry。依赖 [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe)（Apache-2.0）；`dist/wasm/` 中打包的 WASM 运行时按 Apache-2.0 再分发 —— 见 [THIRD_PARTY_NOTICES.md](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/THIRD_PARTY_NOTICES.md)。`.task` 模型文件由 Google 按其条款分发，不随本包提供。

@@ -102,8 +102,8 @@ The public API that is being frozen is documented in
 
    | Model | Size | SHA256 |
    | --- | --- | --- |
-   | `hand_landmarker` | 7.8 MB | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
-   | `gesture_recognizer` | 8.0 MB | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
+   | `hand_landmarker` | 7,819,105 B (≈ 7.5 MiB) | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
+   | `gesture_recognizer` | 8,373,440 B (≈ 8.0 MiB) | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
 
    The same pinned SHA256 values are attached to the GitHub Release (step 6)
    — a user must be able to verify a downloaded `.task` file against the value
@@ -119,10 +119,13 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test                      # includes tests/version_sync.rs
 
+# crate packaging checks
+cargo package --list --allow-dirty   # must contain src/** + permissions/**; must not contain examples/ spike/ guest-js/ .github/ tests/
+
 # npm package (from guest-js/)
 npm ci
 npm test                        # build + node --test
-npm pack --dry-run              # check the tarball contents
+npm pack --dry-run              # check the tarball contents (dist/wasm/**, README.md, docs/README.zh-CN.md, THIRD_PARTY_NOTICES.md, LICENSE)
 
 # the example app
 cd examples/hand-demo && npm ci && npx tsc --noEmit && npx vite build
