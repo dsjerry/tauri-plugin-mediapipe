@@ -14,6 +14,12 @@ import {
   ErrorCodes,
   MediaPipeError,
   importModel,
+  pauseStream,
+  resumeStream,
+  setStreamSource,
+  streamFrames,
+  streamStats,
+  updateTask,
   type Blendshape,
   type BoundingBox,
   type Category,
@@ -23,6 +29,7 @@ import {
   type ErrorCode,
   type Face,
   type FaceResult,
+  type FrameResult,
   type FrameSource,
   type ImportResult,
   type Landmark,
@@ -31,7 +38,10 @@ import {
   type PoseResult,
   type ResultFor,
   type StartStreamOptions,
+  type StreamFramesOptions,
+  type StreamStats,
   type Task,
+  type UpdateTaskOptions,
 } from "../../dist/index.js";
 
 /** `ErrorCode` must be importable from the package root. */
@@ -128,7 +138,76 @@ type _ImportModelSignature = Assert<
   IsEqual<typeof importModel, (name: ModelName, sourcePath: string) => Promise<ImportResult>>
 >;
 
-export { code };
+/** Live task updates: hot-updatable options only, no create-only fields. */
+type _UpdateTaskOptionsFields = Assert<
+  IsEqual<UpdateTaskOptions["numHands"], number | undefined> &
+    IsEqual<UpdateTaskOptions["minHandDetectionConfidence"], number | undefined> &
+    IsEqual<UpdateTaskOptions["minHandPresenceConfidence"], number | undefined> &
+    IsEqual<UpdateTaskOptions["minTrackingConfidence"], number | undefined> &
+    IsEqual<UpdateTaskOptions["numPoses"], number | undefined> &
+    IsEqual<UpdateTaskOptions["minPoseDetectionConfidence"], number | undefined> &
+    IsEqual<UpdateTaskOptions["minPosePresenceConfidence"], number | undefined> &
+    IsEqual<UpdateTaskOptions["numFaces"], number | undefined> &
+    IsEqual<UpdateTaskOptions["minFaceDetectionConfidence"], number | undefined> &
+    IsEqual<UpdateTaskOptions["minFacePresenceConfidence"], number | undefined> &
+    IsEqual<UpdateTaskOptions["minFaceSuppressionThreshold"], number | undefined> &
+    IsEqual<UpdateTaskOptions["outputFaceBlendshapes"], boolean | undefined> &
+    IsEqual<UpdateTaskOptions["outputFacialTransformationMatrixes"], boolean | undefined>
+>;
+type _UpdateTaskOptionsCreateOnlyExcluded = Assert<
+  "delegate" extends keyof UpdateTaskOptions
+    ? false
+    : "warmup" extends keyof UpdateTaskOptions
+      ? false
+      : "cacheModelBytes" extends keyof UpdateTaskOptions
+        ? false
+        : "modelBytes" extends keyof UpdateTaskOptions
+          ? false
+          : true
+>;
+
+/** Stream stats / iterator types and the six new runtime functions. */
+type _StreamStatsShape = Assert<
+  IsEqual<StreamStats["frames"], number> &
+    IsEqual<StreamStats["skippedFrames"], number> &
+    IsEqual<StreamStats["fps"], number> &
+    IsEqual<StreamStats["avgProcessingMs"], number> &
+    IsEqual<StreamStats["lastProcessingMs"], number> &
+    IsEqual<StreamStats["lastResultAt"], number | null> &
+    IsEqual<StreamStats["paused"], boolean> &
+    IsEqual<StreamStats["lastError"], MediaPipeError | null>
+>;
+type _StreamFramesOptionsShape = Assert<
+  IsEqual<StreamFramesOptions["maxFps"], number | undefined> &
+    IsEqual<StreamFramesOptions["signal"], AbortSignal | undefined> &
+    IsEqual<StreamFramesOptions["latestOnly"], boolean | undefined>
+>;
+type _FrameResultShape<K extends ModelName> = Assert<
+  IsEqual<FrameResult<K>["result"], ResultFor<K>> &
+    IsEqual<FrameResult<K>["timestampMs"], number> &
+    IsEqual<FrameResult<K>["frameIndex"], number> &
+    IsEqual<FrameResult<K>["processingMs"], number>
+>;
+type _FrameResultHand = _FrameResultShape<"hand_landmarker">;
+type _UpdateTaskSignature = Assert<
+  IsEqual<typeof updateTask, (task: Task | string, options: UpdateTaskOptions) => Promise<void>>
+>;
+type _PauseStreamSignature = Assert<IsEqual<typeof pauseStream, (task: Task | string) => boolean>>;
+type _ResumeStreamSignature = Assert<IsEqual<typeof resumeStream, (task: Task | string) => boolean>>;
+type _StreamStatsSignature = Assert<
+  IsEqual<typeof streamStats, (task: Task | string) => StreamStats | null>
+>;
+type _SetStreamSourceSignature = Assert<
+  IsEqual<typeof setStreamSource, (task: Task | string, source: FrameSource) => boolean>
+>;
+const _streamFramesCheck: <K extends ModelName>(
+  task: Task<K> | string,
+  source: FrameSource,
+  opts?: StreamFramesOptions,
+) => AsyncIterableIterator<FrameResult<K>> = streamFrames;
+type _StreamFramesSignature = Assert<IsEqual<typeof _streamFramesCheck, typeof streamFrames>>;
+
+export { code, _streamFramesCheck };
 export type {
   ErrorCode,
   Expected,
@@ -158,4 +237,16 @@ export type {
   _TaskNumHandsUnchanged,
   _ImportResultShape,
   _ImportModelSignature,
+  _UpdateTaskOptionsFields,
+  _UpdateTaskOptionsCreateOnlyExcluded,
+  _StreamStatsShape,
+  _StreamFramesOptionsShape,
+  _FrameResultShape,
+  _FrameResultHand,
+  _UpdateTaskSignature,
+  _PauseStreamSignature,
+  _ResumeStreamSignature,
+  _StreamStatsSignature,
+  _SetStreamSourceSignature,
+  _StreamFramesSignature,
 };

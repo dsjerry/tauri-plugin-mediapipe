@@ -23,7 +23,7 @@ test("the package root re-exports the ErrorCode type", () => {
   );
 });
 
-test("the runtime exports are the 15 frozen functions plus ErrorCodes and MediaPipeError", () => {
+test("the runtime exports are the 21 frozen functions plus ErrorCodes and MediaPipeError", () => {
   assert.deepEqual(Object.keys(api).sort(), [
     "ErrorCodes",
     "MediaPipeError",
@@ -37,11 +37,17 @@ test("the runtime exports are the 15 frozen functions plus ErrorCodes and MediaP
     "initInfo",
     "isInitialized",
     "listModels",
+    "pauseStream",
     "processFrame",
     "removeModel",
+    "resumeStream",
+    "setStreamSource",
     "startStream",
     "stopStream",
+    "streamFrames",
+    "streamStats",
     "toMediaPipeError",
+    "updateTask",
   ]);
 });
 
@@ -53,9 +59,38 @@ test("isInitialized is false and initInfo is empty before init / after dispose",
   assert.deepEqual(api.initInfo(), { version: "", modelsDir: "", cached: [], models: [] });
 });
 
-test("processFrame and startStream reject with MP_NOT_INITIALIZED before init", async () => {
+test("processFrame, startStream, updateTask and streamFrames reject with MP_NOT_INITIALIZED before init", async () => {
   await assert.rejects(api.processFrame("missing", {}), { code: "MP_NOT_INITIALIZED" });
   await assert.rejects(api.startStream("missing", {}, () => {}), { code: "MP_NOT_INITIALIZED" });
+  await assert.rejects(api.updateTask("missing", { numHands: 2 }), { code: "MP_NOT_INITIALIZED" });
+  await assert.rejects(api.streamFrames("missing", {}).next(), { code: "MP_NOT_INITIALIZED" });
+});
+
+test("updateTask validates its options before initialization", async () => {
+  for (const bad of [null, undefined, 42, "opts", []]) {
+    await assert.rejects(api.updateTask("missing", bad), { code: "MP_INVALID_ARGUMENT" });
+  }
+  await assert.rejects(api.updateTask("missing", { numHands: 0 }), { code: "MP_INVALID_ARGUMENT" });
+  await assert.rejects(api.updateTask("missing", { minHandDetectionConfidence: 2 }), {
+    code: "MP_INVALID_ARGUMENT",
+  });
+  await assert.rejects(api.updateTask("missing", { delegate: "CPU" }), { code: "MP_INVALID_ARGUMENT" });
+  await assert.rejects(api.updateTask("missing", { modelBytes: new Uint8Array([1]) }), {
+    code: "MP_INVALID_ARGUMENT",
+  });
+});
+
+test("stream controls report no stream without throwing before init", () => {
+  assert.equal(api.pauseStream("missing"), false);
+  assert.equal(api.resumeStream("missing"), false);
+  assert.equal(api.streamStats("missing"), null);
+  assert.equal(api.setStreamSource("missing", {}), false);
+});
+
+test("streamFrames ends normally for a pre-aborted signal without starting", async () => {
+  const it = api.streamFrames("missing", {}, { signal: AbortSignal.abort() });
+  assert.deepEqual(await it.next(), { done: true, value: undefined });
+  assert.deepEqual(await it.next(), { done: true, value: undefined });
 });
 
 test("createTask validates its arguments before initialization", async () => {

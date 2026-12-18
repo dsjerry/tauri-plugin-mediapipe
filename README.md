@@ -278,6 +278,37 @@ console.log(first?.transformationMatrix);     // 16 numbers from MediaPipe Matri
 
 All five models work with the same `processFrame` / `startStream` lifecycle, GPU→CPU fallback, warm-up, model-byte cache and option validation described above.
 
+### 9. Live task updates, stream controls and async iteration
+
+```ts
+import {
+  updateTask, pauseStream, resumeStream, streamStats, setStreamSource, streamFrames,
+} from "tauri-plugin-mediapipe";
+
+// Change thresholds / counts on a live task without reloading the model or switching mode.
+await updateTask(task, { numHands: 1, minHandDetectionConfidence: 0.7 });
+
+// Control a running callback stream.
+pauseStream(task);                      // stops RAF; keeps VIDEO mode and task timestamps; false if no stream/paused
+resumeStream(task);                     // false if no stream or not paused
+console.log(streamStats(task));         // { frames, skippedFrames, fps, avgProcessingMs, lastProcessingMs, lastResultAt, paused, lastError }
+setStreamSource(task, anotherVideo);    // hot-swap source: resets video dedupe, keeps timestamps monotonic
+
+// Async iterator over processed frames (same stream mutex as startStream).
+for await (const { result, frameIndex, timestampMs, processingMs } of streamFrames(task, video, {
+  maxFps: 24,
+  latestOnly: true,                     // default; false buffers in order up to 64 frames
+  // signal: abortSignal,
+})) {
+  if (frameIndex > 100) break;          // break/return() stops the stream
+  drawSkeleton(result.hands[0]?.landmarks ?? []);
+}
+```
+
+`updateTask` takes `UpdateTaskOptions`, the hot-updatable subset of `CreateTaskOptions` (counts, thresholds and face-landmarker output switches). It uses MediaPipe `setOptions(partial)` only — it never reloads the model (`baseOptions`/`modelAssetBuffer` are not sent) and never switches between IMAGE and VIDEO mode. Options are validated first: null/non-object options, create-only fields (`delegate`, `warmup`, `cacheModelBytes`, `modelBytes`) or out-of-range/non-boolean values reject with `MP_INVALID_ARGUMENT`; closed tasks reject with `MP_TASK_CLOSED`.
+
+`streamStats` returns the live counters (or the final snapshot of the last stopped/failed stream for that task id, cached per id in a bounded map until the next stream starts or `dispose()`); it returns `null` if the task never streamed. `streamFrames` starts on the first `next()` and ends normally on `break`/`return()`, `signal` abort, `stopStream(task)` or task close; frame/task errors reject `next()` with the matching `MediaPipeError` and clean up. A pre-aborted signal finishes immediately without starting. While a task has a stream, a second `startStream`/`streamFrames` rejects with `MP_STREAM_RUNNING`.
+
 ### Errors
 
 Every rejection carries a stable code with the `MP_` prefix, so you can branch on it without parsing messages:
@@ -295,7 +326,7 @@ Every rejection carries a stable code with the `MP_` prefix, so you can branch o
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
 | `MP_STREAM_RUNNING` | `processFrame` while that task is streaming, or a second stream for the same task |
 | `MP_STREAM_NOT_RUNNING` | Internal VIDEO-mode mismatch (not a stream pause) |
-| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` / `numPoses` / `numFaces` (integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean flag (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), a `modelBytes` value that is not a non-empty `Uint8Array`, an empty/non-string `importModel` `sourcePath`, invalid stream options, or an already-aborted `signal` |
+| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` / `numPoses` / `numFaces` (integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean flag (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), a `modelBytes` value that is not a non-empty `Uint8Array`, an empty/non-string `importModel` `sourcePath`, invalid `startStream`/`streamFrames` options (`maxFps`, `latestOnly`, `signal`), an already-aborted `signal` passed to `startStream`, or `updateTask` options that are null/non-object, contain create-only fields (`delegate`, `warmup`, `cacheModelBytes`, `modelBytes`) or have invalid values |
 | `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed to start |
 | `MP_IO` / `MP_UNKNOWN` | Filesystem failure / anything not normalized above |
 

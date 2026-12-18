@@ -18,6 +18,8 @@ import {
   normalizeDelegate,
   normalizeNumHands,
   normalizeStartStreamOptions,
+  normalizeStreamFramesOptions,
+  normalizeUpdateTaskOptions,
 } from "../dist/validate.js";
 
 function assertCode(fn, code) {
@@ -195,5 +197,80 @@ test("normalizeStartStreamOptions rejects invalid objects, maxFps, onError and s
   assertCode(() => normalizeStartStreamOptions({ onError: "nope" }), ErrorCodes.INVALID_ARGUMENT);
   for (const bad of [null, {}, { aborted: true }]) {
     assertCode(() => normalizeStartStreamOptions({ signal: bad }), ErrorCodes.INVALID_ARGUMENT);
+  }
+});
+
+test("normalizeUpdateTaskOptions requires an object and rejects create-only options", () => {
+  for (const bad of [undefined, null, "opts", 42, [], true]) {
+    assertCode(() => normalizeUpdateTaskOptions(bad), ErrorCodes.INVALID_ARGUMENT);
+  }
+  assert.deepEqual(normalizeUpdateTaskOptions({}), {});
+  const opts = { numHands: 3, minTrackingConfidence: 0.5 };
+  assert.equal(normalizeUpdateTaskOptions(opts), opts);
+  for (const field of ["delegate", "warmup", "cacheModelBytes", "modelBytes", "runningMode", "baseOptions", "modelAssetBuffer"]) {
+    assertCode(() => normalizeUpdateTaskOptions({ [field]: "x" }), ErrorCodes.INVALID_ARGUMENT);
+  }
+  assert.doesNotThrow(() => normalizeUpdateTaskOptions({ delegate: undefined }));
+});
+
+test("normalizeUpdateTaskOptions validates counts, thresholds and booleans", () => {
+  assert.doesNotThrow(() =>
+    normalizeUpdateTaskOptions({
+      numHands: 8,
+      numPoses: 1,
+      numFaces: 8,
+      minHandDetectionConfidence: 0,
+      minHandPresenceConfidence: 1,
+      minPoseDetectionConfidence: 0.5,
+      minPosePresenceConfidence: 0.5,
+      minFaceDetectionConfidence: 0.5,
+      minFacePresenceConfidence: 0.5,
+      minFaceSuppressionThreshold: 0.3,
+      minTrackingConfidence: 0.5,
+      outputFaceBlendshapes: false,
+      outputFacialTransformationMatrixes: true,
+    }),
+  );
+  for (const bad of [0, 9, 1.5, "1", NaN]) {
+    assertCode(() => normalizeUpdateTaskOptions({ numHands: bad }), ErrorCodes.INVALID_ARGUMENT);
+    assertCode(() => normalizeUpdateTaskOptions({ numPoses: bad }), ErrorCodes.INVALID_ARGUMENT);
+    assertCode(() => normalizeUpdateTaskOptions({ numFaces: bad }), ErrorCodes.INVALID_ARGUMENT);
+  }
+  for (const field of [
+    "minHandDetectionConfidence",
+    "minHandPresenceConfidence",
+    "minPoseDetectionConfidence",
+    "minPosePresenceConfidence",
+    "minFaceDetectionConfidence",
+    "minFacePresenceConfidence",
+    "minFaceSuppressionThreshold",
+    "minTrackingConfidence",
+  ]) {
+    assertCode(() => normalizeUpdateTaskOptions({ [field]: -0.1 }), ErrorCodes.INVALID_ARGUMENT);
+    assertCode(() => normalizeUpdateTaskOptions({ [field]: 1.1 }), ErrorCodes.INVALID_ARGUMENT);
+  }
+  assertCode(() => normalizeUpdateTaskOptions({ outputFaceBlendshapes: "true" }), ErrorCodes.INVALID_ARGUMENT);
+  assertCode(
+    () => normalizeUpdateTaskOptions({ outputFacialTransformationMatrixes: 0 }),
+    ErrorCodes.INVALID_ARGUMENT,
+  );
+});
+
+test("normalizeStreamFramesOptions accepts documented fields and rejects invalid ones", () => {
+  assert.deepEqual(normalizeStreamFramesOptions(undefined), {});
+  const controller = new AbortController();
+  const opts = { maxFps: 24, signal: controller.signal, latestOnly: false };
+  assert.equal(normalizeStreamFramesOptions(opts), opts);
+  for (const bad of [null, "opts", 7, []]) {
+    assertCode(() => normalizeStreamFramesOptions(bad), ErrorCodes.INVALID_ARGUMENT);
+  }
+  for (const bad of [0, -1, NaN, Infinity, "30"]) {
+    assertCode(() => normalizeStreamFramesOptions({ maxFps: bad }), ErrorCodes.INVALID_ARGUMENT);
+  }
+  for (const bad of ["true", 1, null]) {
+    assertCode(() => normalizeStreamFramesOptions({ latestOnly: bad }), ErrorCodes.INVALID_ARGUMENT);
+  }
+  for (const bad of [null, {}, { aborted: true }]) {
+    assertCode(() => normalizeStreamFramesOptions({ signal: bad }), ErrorCodes.INVALID_ARGUMENT);
   }
 });

@@ -29,15 +29,21 @@ import {
   PROGRESS_EVENT,
   removeModelNow,
   resetEngineState,
+  updateEntry,
 } from "./engine.js";
 import { ErrorCodes, MediaPipeError, toMediaPipeError } from "./errors.js";
 import * as stream from "./stream.js";
-import { assertImportSourcePath, assertModelName } from "./validate.js";
+import {
+  assertImportSourcePath,
+  assertModelName,
+  normalizeUpdateTaskOptions,
+} from "./validate.js";
 import type {
   CreateTaskOptions,
   DownloadModelOptions,
   DownloadProgress,
   EnsureModelOptions,
+  FrameResult,
   FrameSource,
   ImportResult,
   InitInfo,
@@ -48,7 +54,10 @@ import type {
   RemoveModelResult,
   ResultFor,
   StartStreamOptions,
+  StreamFramesOptions,
+  StreamStats,
   Task,
+  UpdateTaskOptions,
 } from "./types.js";
 
 export { ErrorCodes, MediaPipeError, toMediaPipeError };
@@ -250,6 +259,26 @@ export async function processFrame<K extends ModelName>(
 }
 
 /**
+ * Changes hot-updatable options on a live task (`numHands`/`numPoses`/`numFaces`,
+ * confidence thresholds, face landmark output switches) through MediaPipe's
+ * `setOptions(partial)`. Does not reload the model and does not switch between
+ * IMAGE and VIDEO mode; options are validated first (non-object/null or bad
+ * values reject with `MP_INVALID_ARGUMENT`), closed tasks reject with
+ * `MP_TASK_CLOSED`. Task lookup matches `processFrame`: valid options before
+ * `init()` reject with `MP_NOT_INITIALIZED`, and an unknown id rejects with
+ * `MP_TASK_NOT_FOUND`.
+ */
+export async function updateTask(task: Task | string, options: UpdateTaskOptions): Promise<void> {
+  try {
+    const normalized = normalizeUpdateTaskOptions(options);
+    assertReady();
+    await updateEntry(getEntry(idOf(task)), normalized);
+  } catch (e) {
+    throw toMediaPipeError(e);
+  }
+}
+
+/**
  * Processes a `<video>`/canvas frame-by-frame on the animation loop. Only the
  * latest frame is ever processed; nothing is queued. Resolves once the task
  * is in VIDEO mode and the loop has started.
@@ -273,6 +302,59 @@ export function stopStream(task: Task | string): boolean {
   return stream.stop(idOf(task));
 }
 
+/**
+ * Pauses a running stream: RAF scheduling stops, but VIDEO mode and the
+ * task-wide timestamp stay intact. Returns false when there is no stream or it
+ * is already paused.
+ */
+export function pauseStream(task: Task | string): boolean {
+  return stream.pause(idOf(task));
+}
+
+/**
+ * Resumes a paused stream without calling `setOptions` again. Returns false
+ * when there is no stream or it is not paused.
+ */
+export function resumeStream(task: Task | string): boolean {
+  return stream.resume(idOf(task));
+}
+
+/**
+ * Snapshot of the stream currently running for that task, or of the final
+ * stats of its last stopped stream (bounded cache, cleared on the next start
+ * for the same task id and on `dispose()`). Returns null when the task has
+ * never streamed.
+ */
+export function streamStats(task: Task | string): StreamStats | null {
+  return stream.stats(idOf(task));
+}
+
+/**
+ * Swaps the frame source of a running stream. Resets the per-source frame
+ * dedupe state while keeping task timestamps monotonic. Returns false when no
+ * stream is running.
+ */
+export function setStreamSource(task: Task | string, source: FrameSource): boolean {
+  return stream.setSource(idOf(task), source);
+}
+
+/**
+ * Async iterator over processed video frames, sharing the stream registry and
+ * scheduler with `startStream` (so only one stream per task may exist). The
+ * stream starts on the first `next()`. Breaking out of `for await` (`return()`),
+ * `signal` abort, `stopStream()` and task close end the iteration normally;
+ * frame/task errors reject `next()` with the corresponding `MediaPipeError`
+ * and clean up. Pre-aborted signals finish immediately without starting; an
+ * uninitialized engine rejects the first `next()` with `MP_NOT_INITIALIZED`.
+ */
+export function streamFrames<K extends ModelName>(
+  task: Task<K> | string,
+  source: FrameSource,
+  opts: StreamFramesOptions = {},
+): AsyncIterableIterator<FrameResult<K>> {
+  return stream.streamFrames<K>(idOf(task), source, opts);
+}
+
 /** Frees the task. Any later call with the same id rejects with `MP_TASK_CLOSED`. */
 export async function closeTask(task: Task | string): Promise<void> {
   try {
@@ -286,6 +368,7 @@ export async function closeTask(task: Task | string): Promise<void> {
 /** Closes every task and stream and resets engine state; call on app exit. */
 export async function dispose(): Promise<void> {
   stream.stopAll();
+  stream.clearStats();
   await closeAll();
   // Clears fileset, initPromise, lastInit, tasks, closed ids and model bytes so
   // a later init() starts from a clean slate.

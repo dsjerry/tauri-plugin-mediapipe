@@ -31,7 +31,9 @@ import {
 import {
   MODEL_NAMES,
   MAX_NUM_FACES,
+  MAX_NUM_HANDS,
   MAX_NUM_POSES,
+  checkBoolean,
   checkUnitInterval,
   normalizeBoolean,
   normalizeCount,
@@ -44,6 +46,7 @@ import type {
   FrameSource,
   ModelName,
   ResultFor,
+  UpdateTaskOptions,
 } from "./types.js";
 
 export type AnyTask =
@@ -77,6 +80,17 @@ export interface NormalizedTaskConfig {
   outputFacialTransformationMatrixes?: boolean;
 }
 
+/**
+ * Result of mapping a runtime update: `config` is the patch merged into
+ * `Entry.config` after MediaPipe accepts the update, and `options` is the
+ * partial options object passed to `task.setOptions()` (only keys that were
+ * actually supplied, with MediaPipe's field names).
+ */
+export interface AdapterUpdate {
+  config: Partial<NormalizedTaskConfig>;
+  options: Record<string, unknown>;
+}
+
 /** Injectable subset of `@mediapipe/tasks-vision`'s fileset shape. */
 export interface AdapterFileset {
   wasmLoaderPath: string;
@@ -89,6 +103,12 @@ export interface TaskAdapter<K extends ModelName = ModelName> {
   normalizeOptions(opts: CreateTaskOptions): NormalizedTaskConfig;
   /** Build the complete MediaPipe options object (pure; no WASM touched). */
   createOptions(bytes: Uint8Array, config: NormalizedTaskConfig): unknown;
+  /**
+   * Validate and map the subset of options that can be changed at runtime to
+   * a MediaPipe `setOptions(partial)` object (and the matching config patch).
+   * Never includes `baseOptions`, `modelAssetBuffer` or `runningMode`.
+   */
+  updateOptions(update: UpdateTaskOptions): AdapterUpdate;
   /** Create the MediaPipe task from prebuilt options. */
   create(fileset: AdapterFileset, options: unknown): Promise<AnyTask>;
   /** Switch the MediaPipe running mode with this task's options shape. */
@@ -147,6 +167,31 @@ const handLandmarkerAdapter: TaskAdapter<"hand_landmarker"> = {
     };
     return options;
   },
+  updateOptions(update) {
+    const config: Partial<NormalizedTaskConfig> = {};
+    const options: Record<string, unknown> = {};
+    if (update.numHands !== undefined) {
+      const numHands = normalizeCount("numHands", update.numHands, 2, MAX_NUM_HANDS);
+      config.numHands = numHands;
+      options.numHands = numHands;
+    }
+    if (update.minHandDetectionConfidence !== undefined) {
+      checkUnitInterval("minHandDetectionConfidence", update.minHandDetectionConfidence);
+      config.minHandDetectionConfidence = update.minHandDetectionConfidence;
+      options.minHandDetectionConfidence = update.minHandDetectionConfidence;
+    }
+    if (update.minHandPresenceConfidence !== undefined) {
+      checkUnitInterval("minHandPresenceConfidence", update.minHandPresenceConfidence);
+      config.minHandPresenceConfidence = update.minHandPresenceConfidence;
+      options.minHandPresenceConfidence = update.minHandPresenceConfidence;
+    }
+    if (update.minTrackingConfidence !== undefined) {
+      checkUnitInterval("minTrackingConfidence", update.minTrackingConfidence);
+      config.minTrackingConfidence = update.minTrackingConfidence;
+      options.minTrackingConfidence = update.minTrackingConfidence;
+    }
+    return { config, options };
+  },
   create(fileset, options) {
     return HandLandmarker.createFromOptions(fileset, options as HandLandmarkerOptions);
   },
@@ -204,6 +249,31 @@ const gestureRecognizerAdapter: TaskAdapter<"gesture_recognizer"> = {
       }),
     };
     return options;
+  },
+  updateOptions(update) {
+    const config: Partial<NormalizedTaskConfig> = {};
+    const options: Record<string, unknown> = {};
+    if (update.numHands !== undefined) {
+      const numHands = normalizeCount("numHands", update.numHands, 1, MAX_NUM_HANDS);
+      config.numHands = numHands;
+      options.numHands = numHands;
+    }
+    if (update.minHandDetectionConfidence !== undefined) {
+      checkUnitInterval("minHandDetectionConfidence", update.minHandDetectionConfidence);
+      config.minHandDetectionConfidence = update.minHandDetectionConfidence;
+      options.minHandDetectionConfidence = update.minHandDetectionConfidence;
+    }
+    if (update.minHandPresenceConfidence !== undefined) {
+      checkUnitInterval("minHandPresenceConfidence", update.minHandPresenceConfidence);
+      config.minHandPresenceConfidence = update.minHandPresenceConfidence;
+      options.minHandPresenceConfidence = update.minHandPresenceConfidence;
+    }
+    if (update.minTrackingConfidence !== undefined) {
+      checkUnitInterval("minTrackingConfidence", update.minTrackingConfidence);
+      config.minTrackingConfidence = update.minTrackingConfidence;
+      options.minTrackingConfidence = update.minTrackingConfidence;
+    }
+    return { config, options };
   },
   create(fileset, options) {
     return GestureRecognizer.createFromOptions(fileset, options as GestureRecognizerOptions);
@@ -266,6 +336,31 @@ const poseLandmarkerAdapter: TaskAdapter<"pose_landmarker"> = {
     };
     return options;
   },
+  updateOptions(update) {
+    const config: Partial<NormalizedTaskConfig> = {};
+    const options: Record<string, unknown> = {};
+    if (update.numPoses !== undefined) {
+      const numPoses = normalizeCount("numPoses", update.numPoses, 1, MAX_NUM_POSES);
+      config.numPoses = numPoses;
+      options.numPoses = numPoses;
+    }
+    if (update.minPoseDetectionConfidence !== undefined) {
+      checkUnitInterval("minPoseDetectionConfidence", update.minPoseDetectionConfidence);
+      config.minPoseDetectionConfidence = update.minPoseDetectionConfidence;
+      options.minPoseDetectionConfidence = update.minPoseDetectionConfidence;
+    }
+    if (update.minPosePresenceConfidence !== undefined) {
+      checkUnitInterval("minPosePresenceConfidence", update.minPosePresenceConfidence);
+      config.minPosePresenceConfidence = update.minPosePresenceConfidence;
+      options.minPosePresenceConfidence = update.minPosePresenceConfidence;
+    }
+    if (update.minTrackingConfidence !== undefined) {
+      checkUnitInterval("minTrackingConfidence", update.minTrackingConfidence);
+      config.minTrackingConfidence = update.minTrackingConfidence;
+      options.minTrackingConfidence = update.minTrackingConfidence;
+    }
+    return { config, options };
+  },
   create(fileset, options) {
     return PoseLandmarker.createFromOptions(fileset, options as PoseLandmarkerOptions);
   },
@@ -317,6 +412,21 @@ const faceDetectorAdapter: TaskAdapter<"face_detector"> = {
       }),
     };
     return options;
+  },
+  updateOptions(update) {
+    const config: Partial<NormalizedTaskConfig> = {};
+    const options: Record<string, unknown> = {};
+    if (update.minFaceDetectionConfidence !== undefined) {
+      checkUnitInterval("minFaceDetectionConfidence", update.minFaceDetectionConfidence);
+      config.minFaceDetectionConfidence = update.minFaceDetectionConfidence;
+      options.minDetectionConfidence = update.minFaceDetectionConfidence;
+    }
+    if (update.minFaceSuppressionThreshold !== undefined) {
+      checkUnitInterval("minFaceSuppressionThreshold", update.minFaceSuppressionThreshold);
+      config.minFaceSuppressionThreshold = update.minFaceSuppressionThreshold;
+      options.minSuppressionThreshold = update.minFaceSuppressionThreshold;
+    }
+    return { config, options };
   },
   create(fileset, options) {
     return FaceDetector.createFromOptions(fileset, options as FaceDetectorOptions);
@@ -388,6 +498,41 @@ const faceLandmarkerAdapter: TaskAdapter<"face_landmarker"> = {
       }),
     };
     return options;
+  },
+  updateOptions(update) {
+    const config: Partial<NormalizedTaskConfig> = {};
+    const options: Record<string, unknown> = {};
+    if (update.numFaces !== undefined) {
+      const numFaces = normalizeCount("numFaces", update.numFaces, 1, MAX_NUM_FACES);
+      config.numFaces = numFaces;
+      options.numFaces = numFaces;
+    }
+    if (update.minFaceDetectionConfidence !== undefined) {
+      checkUnitInterval("minFaceDetectionConfidence", update.minFaceDetectionConfidence);
+      config.minFaceDetectionConfidence = update.minFaceDetectionConfidence;
+      options.minFaceDetectionConfidence = update.minFaceDetectionConfidence;
+    }
+    if (update.minFacePresenceConfidence !== undefined) {
+      checkUnitInterval("minFacePresenceConfidence", update.minFacePresenceConfidence);
+      config.minFacePresenceConfidence = update.minFacePresenceConfidence;
+      options.minFacePresenceConfidence = update.minFacePresenceConfidence;
+    }
+    if (update.minTrackingConfidence !== undefined) {
+      checkUnitInterval("minTrackingConfidence", update.minTrackingConfidence);
+      config.minTrackingConfidence = update.minTrackingConfidence;
+      options.minTrackingConfidence = update.minTrackingConfidence;
+    }
+    if (update.outputFaceBlendshapes !== undefined) {
+      checkBoolean("outputFaceBlendshapes", update.outputFaceBlendshapes);
+      config.outputFaceBlendshapes = update.outputFaceBlendshapes;
+      options.outputFaceBlendshapes = update.outputFaceBlendshapes;
+    }
+    if (update.outputFacialTransformationMatrixes !== undefined) {
+      checkBoolean("outputFacialTransformationMatrixes", update.outputFacialTransformationMatrixes);
+      config.outputFacialTransformationMatrixes = update.outputFacialTransformationMatrixes;
+      options.outputFacialTransformationMatrixes = update.outputFacialTransformationMatrixes;
+    }
+    return { config, options };
   },
   create(fileset, options) {
     return FaceLandmarker.createFromOptions(fileset, options as FaceLandmarkerOptions);

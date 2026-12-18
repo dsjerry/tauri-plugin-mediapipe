@@ -1,6 +1,13 @@
 /** Runtime argument validation, kept pure so it can be unit-tested under Node. */
 import { ErrorCodes, MediaPipeError } from "./errors.js";
-import type { CreateTaskOptions, Delegate, ModelName, StartStreamOptions } from "./types.js";
+import type {
+  CreateTaskOptions,
+  Delegate,
+  ModelName,
+  StartStreamOptions,
+  StreamFramesOptions,
+  UpdateTaskOptions,
+} from "./types.js";
 
 export const MODEL_NAMES: readonly ModelName[] = [
   "hand_landmarker",
@@ -114,6 +121,50 @@ export function normalizeCreateTaskOptions(value: unknown): CreateTaskOptions {
   return value as CreateTaskOptions;
 }
 
+const UPDATE_FORBIDDEN_OPTIONS = [
+  "delegate",
+  "warmup",
+  "cacheModelBytes",
+  "modelBytes",
+  "runningMode",
+  "baseOptions",
+  "modelAssetBuffer",
+] as const;
+
+const UPDATE_COUNT_OPTIONS = [
+  ["numHands", MAX_NUM_HANDS],
+  ["numPoses", MAX_NUM_POSES],
+  ["numFaces", MAX_NUM_FACES],
+] as const;
+
+const UPDATE_BOOLEAN_OPTIONS = [
+  "outputFaceBlendshapes",
+  "outputFacialTransformationMatrixes",
+] as const;
+
+/**
+ * Validates `updateTask` options. Unlike `normalizeCreateTaskOptions`, the
+ * options argument is required and must be an object (including `{}` for a
+ * no-op). Create-only options (`delegate`, `warmup`, `cacheModelBytes`,
+ * `modelBytes`, `runningMode`, `baseOptions`, `modelAssetBuffer`) reject with
+ * `MP_INVALID_ARGUMENT` rather than being silently ignored.
+ */
+export function normalizeUpdateTaskOptions(value: unknown): UpdateTaskOptions {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new MediaPipeError(ErrorCodes.INVALID_ARGUMENT, "update options must be an object");
+  }
+  const opts = value as Record<string, unknown>;
+  for (const name of UPDATE_FORBIDDEN_OPTIONS) {
+    if (opts[name] !== undefined) {
+      throw invalidArgument(name, "cannot be updated after task creation");
+    }
+  }
+  for (const name of THRESHOLD_OPTIONS) checkUnitInterval(name, opts[name]);
+  for (const [name, max] of UPDATE_COUNT_OPTIONS) normalizeCount(name, opts[name], 1, max);
+  for (const name of UPDATE_BOOLEAN_OPTIONS) checkBoolean(name, opts[name]);
+  return value as UpdateTaskOptions;
+}
+
 /** Validates the `sourcePath` argument of `importModel`. */
 export function assertImportSourcePath(sourcePath: unknown): asserts sourcePath is string {
   if (typeof sourcePath !== "string" || sourcePath.trim().length === 0) {
@@ -125,6 +176,34 @@ export function assertOnResult(onResult: unknown): void {
   if (typeof onResult !== "function") {
     throw invalidArgument("onResult", "must be a function");
   }
+}
+
+export function normalizeStreamFramesOptions(value: unknown): StreamFramesOptions {
+  if (value === undefined) return {};
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new MediaPipeError(ErrorCodes.INVALID_ARGUMENT, "streamFrames options must be an object");
+  }
+  const opts = value as Record<string, unknown>;
+  if (opts.maxFps !== undefined) {
+    if (typeof opts.maxFps !== "number" || !Number.isFinite(opts.maxFps) || opts.maxFps <= 0) {
+      throw invalidArgument("maxFps", "must be a positive number");
+    }
+  }
+  if (opts.latestOnly !== undefined && typeof opts.latestOnly !== "boolean") {
+    throw invalidArgument("latestOnly", "must be a boolean");
+  }
+  const signal = opts.signal;
+  if (signal !== undefined) {
+    if (
+      typeof signal !== "object" ||
+      signal === null ||
+      typeof (signal as { aborted?: unknown }).aborted !== "boolean" ||
+      typeof (signal as { addEventListener?: unknown }).addEventListener !== "function"
+    ) {
+      throw invalidArgument("signal", "must be an AbortSignal");
+    }
+  }
+  return value as StreamFramesOptions;
 }
 
 export function normalizeStartStreamOptions(value: unknown): StartStreamOptions {

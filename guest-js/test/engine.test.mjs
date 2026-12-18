@@ -15,6 +15,7 @@ import {
   readModelBytes,
   removeModelNow,
   resetEngineState,
+  updateEntry,
 } from "../dist/engine.js";
 
 function assertCode(promise, code) {
@@ -347,4 +348,87 @@ test("closeEntry is idempotent and getEntry reports MP_TASK_CLOSED until engine 
     () => getEntry("close-once"),
     (err) => err.code === "MP_TASK_NOT_FOUND",
   );
+});
+
+test("updateEntry maps face_detector options, calls setOptions and merges config on success", async () => {
+  const { task, calls } = fakeTask();
+  const entry = makeEntry("face_detector", task, {
+    config: { delegate: "CPU", numHands: 0, minFaceDetectionConfidence: 0.5 },
+  });
+  await updateEntry(entry, {
+    minFaceDetectionConfidence: 0.8,
+    minFaceSuppressionThreshold: 0.2,
+  });
+  assert.deepEqual(calls.setOptions, [
+    { minDetectionConfidence: 0.8, minSuppressionThreshold: 0.2 },
+  ]);
+  assert.deepEqual(entry.config, {
+    delegate: "CPU",
+    numHands: 0,
+    minFaceDetectionConfidence: 0.8,
+    minFaceSuppressionThreshold: 0.2,
+  });
+  for (const key of ["baseOptions", "modelAssetBuffer", "runningMode"]) {
+    assert.equal(Object.hasOwn(calls.setOptions[0], key), false);
+  }
+});
+
+test("updateEntry preserves IMAGE/VIDEO mode and rejects closed tasks with MP_TASK_CLOSED", async () => {
+  const { task, calls } = fakeTask();
+  const entry = makeEntry("hand_landmarker", task, { mode: "VIDEO" });
+  await updateEntry(entry, { numHands: 3, minTrackingConfidence: 0.4 });
+  assert.equal(entry.mode, "VIDEO");
+  assert.deepEqual(calls.setOptions, [{ numHands: 3, minTrackingConfidence: 0.4 }]);
+  assert.equal(entry.config.numHands, 3);
+  assert.equal(entry.config.minTrackingConfidence, 0.4);
+
+  const closed = makeEntry("hand_landmarker", fakeTask().task, { closed: true, mode: "CLOSED" });
+  await assertCode(updateEntry(closed, { numHands: 2 }), "MP_TASK_CLOSED");
+  const closedCalls = fakeTask();
+  const closed2 = makeEntry("hand_landmarker", closedCalls.task, { closed: true, mode: "CLOSED" });
+  await assertCode(updateEntry(closed2, { numHands: 2 }), "MP_TASK_CLOSED");
+  assert.equal(closedCalls.calls.setOptions.length, 0);
+});
+
+test("updateEntry leaves config unchanged and normalizes errors when setOptions fails or closes mid-flight", async () => {
+  const { task, calls } = fakeTask();
+  const entry = makeEntry("hand_landmarker", task, {
+    config: { delegate: "CPU", numHands: 1, minTrackingConfidence: 0.5 },
+  });
+  entry.task.setOptions = async (options) => {
+    calls.setOptions.push(options);
+    throw new Error("setOptions failed: MP_INVALID_ARGUMENT: bad threshold");
+  };
+  await assertCode(updateEntry(entry, { numHands: 4 }), "MP_INVALID_ARGUMENT");
+  assert.deepEqual(entry.config, {
+    delegate: "CPU",
+    numHands: 1,
+    minTrackingConfidence: 0.5,
+  });
+
+  const race = makeEntry("hand_landmarker", fakeTask().task, {
+    config: { delegate: "CPU", numHands: 2 },
+  });
+  race.task.setOptions = async () => {
+    race.closed = true;
+    race.mode = "CLOSED";
+  };
+  await assertCode(updateEntry(race, { numHands: 5 }), "MP_TASK_CLOSED");
+  assert.deepEqual(race.config, { delegate: "CPU", numHands: 2 });
+});
+
+test("updateEntry validates options before calling MediaPipe and ignores irrelevant fields", async () => {
+  const { task, calls } = fakeTask();
+  const entry = makeEntry("hand_landmarker", task, {
+    config: { delegate: "CPU", numHands: 2 },
+  });
+  await assertCode(updateEntry(entry, { numHands: 0 }), "MP_INVALID_ARGUMENT");
+  await assertCode(updateEntry(entry, { outputFaceBlendshapes: "yes" }), "MP_INVALID_ARGUMENT");
+  await assertCode(updateEntry(entry, { delegate: "CPU" }), "MP_INVALID_ARGUMENT");
+  assert.equal(calls.setOptions.length, 0);
+  assert.deepEqual(entry.config, { delegate: "CPU", numHands: 2 });
+
+  await updateEntry(entry, { numPoses: 3 }); // valid pose option, ignored on hand task
+  assert.equal(calls.setOptions.length, 0);
+  assert.deepEqual(entry.config, { delegate: "CPU", numHands: 2 });
 });
