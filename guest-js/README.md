@@ -61,7 +61,7 @@ fn main() {
 }
 ```
 
-`mediapipe:default` covers everything that stays on disk (init, local cached-model lookup, reading, **list/remove** of cached models). `mediapipe:allow-download` is the **only** permission that lets the plugin touch the network — drop it and the app is fully offline. Inference and streams need no permission.
+`mediapipe:default` covers everything that stays on disk (init, local cached-model lookup, reading, importing bundled models with `importModel`, **list/remove** of cached models). `mediapipe:allow-download` is the **only** permission that lets the plugin touch the network — drop it and the app is fully offline. Inference and streams need no permission.
 
 ### 4. Models
 
@@ -73,7 +73,7 @@ Model files are not bundled (they range from 229,746 B for `blaze_face_short_ran
 
 Downloaded bytes are SHA256-verified before being written: a source whose bytes do not match is skipped and the next source is tried; if every source fails the call rejects with `MP_MODEL_DOWNLOAD_FAILED`. A **locally cached** file that fails size/SHA256 verification yields `MP_MODEL_CORRUPT` (`ensureModel` removes it and re-downloads when downloads are allowed). Full model table: [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#models--where-they-come-from).
 
-To ship offline, copy the model files into the `modelsDir` returned by `init()` (`<app_data_dir>/mediapipe/models`, manifest file names: `hand_landmarker.task`, `gesture_recognizer.task`, `pose_landmarker_lite.task`, `blaze_face_short_range.tflite`, `face_landmarker.task`); `ensureModel` has no path argument. The full manifest table (file, size, SHA256 and official URL — all official bucket URLs are pinned to `/float16/1/`) lives in the [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#models--where-they-come-from). Custom `.task` files are not supported in 1.0.
+To ship offline, bundle the model files with your app and import them once at startup with `importModel(name, resourcePath)` (disk only; verifies size + SHA256 atomically, no network or `allow-download` needed). Manually copying the model files into the `modelsDir` returned by `init()` (`<app_data_dir>/mediapipe/models`, manifest file names: `hand_landmarker.task`, `gesture_recognizer.task`, `pose_landmarker_lite.task`, `blaze_face_short_range.tflite`, `face_landmarker.task`) still works. The full manifest table (file, size, SHA256 and official URL — all official bucket URLs are pinned to `/float16/1/`) lives in the [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#models--where-they-come-from). Compatible custom `.task` bytes can be passed directly to `createTask(kind, { modelBytes })`.
 
 ## Quick start
 
@@ -187,7 +187,7 @@ All five model kinds share the same `processFrame` / `startStream` lifecycle, GP
 ### Model cache → inspect, force-download, remove
 
 ```ts
-import { init, listModels, downloadModel, removeModel, ensureModel } from "tauri-plugin-mediapipe";
+import { init, listModels, downloadModel, removeModel, ensureModel, importModel, createTask } from "tauri-plugin-mediapipe";
 
 const info = await init();
 console.log(info.modelsDir, info.cached);        // cache dir + verified model names
@@ -201,9 +201,18 @@ await ensureModel("gesture_recognizer");         // downloads again if permitted
 await downloadModel("hand_landmarker", {
   onProgress: ({ received, total }) => console.log(received, total),
 });                                              // force re-download
+
+// Offline: import a model bundled with your app (disk only, SHA256-verified).
+const imported = await importModel("hand_landmarker", "/app/resources/hand_landmarker.task");
+console.log(imported.path, imported.size);
+
+// Custom / larger compatible model bytes bypass the cache and read_model IPC.
+const custom = await createTask("pose_landmarker", { modelBytes: customPoseTaskBytes });
 ```
 
 `ensureModel` self-heals a corrupt cache when downloads are allowed. `listModels().error` tells `MP_MODEL_MISSING` from `MP_MODEL_CORRUPT`.
+
+`importModel(name, sourcePath)` copies a locally bundled manifest model file into the cache after verifying its size and SHA256 and writing it atomically; it never touches the network (no `allow-download` needed). It rejects with `MP_MODEL_CORRUPT` when the source size/SHA256 does not match, `MP_IO` when the source cannot be read, and `MP_UNKNOWN_MODEL` for unknown model names. `createTask(kind, { modelBytes })` accepts a non-empty `Uint8Array` directly, skipping the disk cache and `read_model` IPC (useful for offline/self-trained `.task` files or larger official variants); it is not written to disk or the in-memory model cache and still needs the matching `kind`.
 
 ## API
 
@@ -216,18 +225,19 @@ await downloadModel("hand_landmarker", {
 | `downloadModel(name, opts?)` | Force a download; emits `mediapipe://model-progress` events |
 | `listModels()` | Manifest + cache status for every known model (disk only) |
 | `removeModel(name)` | Delete a cached model file (disk only) |
-| `createTask(kind, options?)` | Create a task for `hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector` or `face_landmarker` |
+| `importModel(name, sourcePath)` | Import a locally bundled manifest model file into the cache after verifying size + SHA256; disk only, no network (`MP_MODEL_CORRUPT` on mismatch, `MP_IO` if unreadable, `MP_UNKNOWN_MODEL` for unknown names) |
+| `createTask(kind, options?)` | Create a task for `hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector` or `face_landmarker`; pass `options.modelBytes` to skip the cache and `read_model` IPC |
 | `processFrame(task, source)` | Single-frame inference on any `FrameSource` (`HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap`, `HTMLImageElement`, `ImageData`, `VideoFrame`) |
 | `startStream(task, source, cb, opts?)` | Per-frame inference on the latest available frame; `opts.onError(e)` fires when a frame throws and stops the stream; `opts.maxFps` caps the frame rate; `opts.signal` stops on abort |
 | `stopStream(task)` | Stop streaming for that task |
 | `closeTask(task)` | Free the WASM graph |
 | `dispose()` | Close every task, release the engine and reset init state |
 
-`createTask` options: common `delegate`, `warmup` (boolean, default `true` — run one dummy frame at creation so the first real frame is fast; `task.warmupMs` is `0` when skipped), `cacheModelBytes` (boolean, default `true` — keep the model bytes in memory so later tasks of the same model skip the IPC read; set `false` to save memory), `minTrackingConfidence` (hand/gesture/pose/face-landmarker). Hand/gesture: `numHands` (integer 1–8; default 2 for hand, 1 for gesture), `minHandDetectionConfidence`, `minHandPresenceConfidence`. Pose: `numPoses` (1–8, default 1), `minPoseDetectionConfidence`, `minPosePresenceConfidence`. Face detector: `minFaceDetectionConfidence` (→ MediaPipe `minDetectionConfidence`), `minFaceSuppressionThreshold` (→ `minSuppressionThreshold`). Face landmarker: `numFaces` (1–8, default 1), `minFaceDetectionConfidence`, `minFacePresenceConfidence`, `outputFaceBlendshapes` (boolean, default `true`), `outputFacialTransformationMatrixes` (boolean, default `true`). Counts outside 1–8, thresholds outside 0–1, non-boolean switches or an unknown `delegate` reject with `MP_INVALID_ARGUMENT`. `task.numHands` is `0` for tasks that do not track hands (pose/face).
+`createTask` options: common `delegate`, `warmup` (boolean, default `true` — run one dummy frame at creation so the first real frame is fast; `task.warmupMs` is `0` when skipped), `cacheModelBytes` (boolean, default `true` — keep the model bytes in memory so later tasks of the same model skip the IPC read; set `false` to save memory), `modelBytes` (non-empty `Uint8Array` — use these bytes directly, bypassing the disk cache and `read_model` IPC; takes precedence over `cacheModelBytes` and is never stored in the model-byte cache), `minTrackingConfidence` (hand/gesture/pose/face-landmarker). Hand/gesture: `numHands` (integer 1–8; default 2 for hand, 1 for gesture), `minHandDetectionConfidence`, `minHandPresenceConfidence`. Pose: `numPoses` (1–8, default 1), `minPoseDetectionConfidence`, `minPosePresenceConfidence`. Face detector: `minFaceDetectionConfidence` (→ MediaPipe `minDetectionConfidence`), `minFaceSuppressionThreshold` (→ `minSuppressionThreshold`). Face landmarker: `numFaces` (1–8, default 1), `minFaceDetectionConfidence`, `minFacePresenceConfidence`, `outputFaceBlendshapes` (boolean, default `true`), `outputFacialTransformationMatrixes` (boolean, default `true`). Counts outside 1–8, thresholds outside 0–1, non-boolean switches, an invalid `modelBytes` or an unknown `delegate` reject with `MP_INVALID_ARGUMENT`. `task.numHands` is `0` for tasks that do not track hands (pose/face).
 
 `startStream(task, source, onResult, opts?)` accepts `StartStreamOptions`: `onError?: (e: unknown) => void` (called when a frame throws; the stream stops afterwards), `maxFps?: number` (optional rate cap, default unlimited), `signal?: AbortSignal` (stops the stream on abort; an already-aborted signal rejects with `MP_INVALID_ARGUMENT`).
 
-Types: `HandResult`, `GestureResult`, `PoseResult`, `DetectionResult`, `FaceResult`, `Landmark`, `Category`, `Blendshape`, `CreateTaskOptions`, `Task<K>`, `ModelEntry`, `InitInfo`, `MediaPipeError`, `ErrorCodes`. `ResultFor<K>` maps each `ModelName` to its result type.
+Types: `HandResult`, `GestureResult`, `PoseResult`, `DetectionResult`, `FaceResult`, `Landmark`, `Category`, `Blendshape`, `CreateTaskOptions`, `Task<K>`, `ModelEntry`, `ImportResult`, `InitInfo`, `MediaPipeError`, `ErrorCodes`. `ResultFor<K>` maps each `ModelName` to its result type.
 
 ## Errors
 
@@ -241,12 +251,12 @@ Every rejection is a `MediaPipeError` with a stable `MP_`-prefixed `code`, so br
 | `MP_MODEL_MISSING` | Model not cached and no download requested |
 | `MP_DOWNLOAD_NOT_ALLOWED` | Model not cached and `allow-download` is missing |
 | `MP_MODEL_DOWNLOAD_FAILED` | Every source failed (repo release, then official bucket), including downloaded bytes that failed SHA256 verification |
-| `MP_MODEL_CORRUPT` | A locally cached file failed size/SHA256 verification — `ensureModel` self-heals by re-downloading when allowed |
+| `MP_MODEL_CORRUPT` | A locally cached file failed size/SHA256 verification, or an `importModel` source file's size/SHA256 does not match the manifest — `ensureModel` self-heals by re-downloading when allowed |
 | `MP_UNKNOWN_MODEL` | Not one of `hand_landmarker` / `gesture_recognizer` / `pose_landmarker` / `face_detector` / `face_landmarker` |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
 | `MP_STREAM_RUNNING` | `processFrame` while streaming, or a second stream for the same task |
 | `MP_STREAM_NOT_RUNNING` | Internal VIDEO-mode mismatch (not a stream pause) |
-| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` / `numPoses` / `numFaces` (integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean switch (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), invalid stream options, or an already-aborted `signal` |
+| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` / `numPoses` / `numFaces` (integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean switch (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), a `modelBytes` value that is not a non-empty `Uint8Array`, an empty/non-string `importModel` `sourcePath`, invalid stream options, or an already-aborted `signal` |
 | `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed |
 | `MP_IO` / `MP_UNKNOWN` | Filesystem failure / anything not normalized above |
 
@@ -263,9 +273,9 @@ The full frozen list is in [docs/api-stability.md §3](https://github.com/dsjerr
 ## Notes
 
 - **Inference only.** Camera capture is your app's job — `getUserMedia` is unreliable in WKWebView; capture in Rust (`nokhwa`) and feed frames into `processFrame` or a `<canvas>`.
-- **Privacy.** No frame ever leaves the machine. The only network access is the optional model download.
+- **Privacy.** No frame ever leaves the machine. The only network access is the optional model download; `importModel` and `createTask({ modelBytes })` work fully offline.
 - **WASM runtime.** `init()` probes WebAssembly SIMD and picks `vision_wasm_internal.*` or `vision_wasm_nosimd_internal.*`; both ship in the package. Use `{ wasmBasePath }` to serve them yourself.
-- **Models.** All five manifest models use the official default builds (float16; pose is the lite variant); pose segmentation masks are not exposed in this release.
+- **Models.** All five manifest models use the official default builds (float16; pose is the lite variant); pose segmentation masks are not exposed in this release. `importModel(name, sourcePath)` imports a bundled manifest file offline; compatible custom `.task` bytes can be passed to `createTask(kind, { modelBytes })`.
 
 Full documentation, architecture (ADR-0001: WASM in WebView), camera recipes and benchmarks: **[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [中文文档](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md) · [Chinese README for this package](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 

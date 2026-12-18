@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
     "read_model",
     "list_models",
     "remove_model",
+    "import_model",
 ];
 
 fn main() {

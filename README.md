@@ -24,7 +24,7 @@ This plugin packages that glue so the app side stays a few lines of TypeScript.
 
 | In v1 | Not in v1 |
 |---|---|
-| `hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector`, `face_landmarker` | Training or custom model conversion |
+| `hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector`, `face_landmarker` | Training or custom model conversion (compatible bytes can still be loaded with `createTask({ modelBytes })`) |
 | Static image and video-stream modes | Pose segmentation masks (not exposed) |
 | Model download + SHA256 verification + local-first cache; inspect/remove cached models | AI Edge LLM inference; a non-Tauri web build (use official `@mediapipe/tasks-vision`) |
 | macOS / Windows / Linux | Camera capture — see [Camera](#camera) |
@@ -89,7 +89,7 @@ Verification results are cached **per process**: a file whose on-disk state is u
 
 Official bucket URLs are version-pinned (`/float16/1/`, including `gesture_recognizer`, which used `/latest/` in older manifests). The models above are the official default builds (float16; pose is the lite variant).
 
-To ship a fully offline app, pre-place the files in the cache directory (`modelsDir` returned by `init()`, i.e. `<app_data_dir>/mediapipe/models`, keeping the manifest file names above) — see [Privacy & offline](#privacy--offline).
+To ship a fully offline app, bundle the model files with your app and import them once at startup with `importModel(name, resourcePath)` (disk only; verifies size + SHA256 atomically, no network or `allow-download` needed). Manually copying the files into the cache directory (`modelsDir` returned by `init()`, i.e. `<app_data_dir>/mediapipe/models`, keeping the manifest file names above) still works — see [Privacy & offline](#privacy--offline).
 
 ### 1. Register the plugin (Rust)
 
@@ -112,7 +112,7 @@ And in `src-tauri/capabilities/default.json`:
 }
 ```
 
-`mediapipe:default` grants everything that stays on disk (init, local model lookup, reading, listing and removing cached models). `allow-download` is the only permission that lets the plugin touch the network — remove it and the app is fully offline. Task creation, inference and streams run inside the WebView and need no permission.
+`mediapipe:default` grants everything that stays on disk (init, local model lookup, reading, importing bundled models with `importModel`, listing and removing cached models). `allow-download` is the only permission that lets the plugin touch the network — remove it and the app is fully offline. Task creation, inference and streams run inside the WebView and need no permission.
 
 ### 2. Static image — 21 landmarks from a picture
 
@@ -180,12 +180,12 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // e.g
 
 Several tasks (hand + gesture, or two of the same kind) can live at once; `dispose()` closes all of them and resets the engine state (a later `init()` starts fresh). `initInfo()` returns the last successful `init()` payload and `isInitialized()` reports whether `init()` has succeeded.
 
-`numHands` must be an integer from 1 to 8; `warmup` and `cacheModelBytes` must be booleans — invalid options reject with `MP_INVALID_ARGUMENT`. Options apply per task kind: valid options a kind does not use are ignored. `numHands`/`numPoses`/`numFaces` are integers 1–8, confidence thresholds are numbers 0–1, and all boolean switches must be booleans — anything else rejects with `MP_INVALID_ARGUMENT`.
+`numHands` must be an integer from 1 to 8; `warmup` and `cacheModelBytes` must be booleans — invalid options reject with `MP_INVALID_ARGUMENT`. Options apply per task kind: valid options a kind does not use are ignored. `numHands`/`numPoses`/`numFaces` are integers 1–8, confidence thresholds are numbers 0–1, and all boolean switches must be booleans — anything else rejects with `MP_INVALID_ARGUMENT`. `modelBytes` must be a non-empty `Uint8Array`; when supplied it takes precedence over `cacheModelBytes` and is never stored in the in-memory model-byte cache.
 
 ### 5. Model cache — inspect, force-download, remove
 
 ```ts
-import { init, listModels, downloadModel, removeModel, ensureModel } from "tauri-plugin-mediapipe";
+import { init, listModels, downloadModel, removeModel, ensureModel, importModel, createTask } from "tauri-plugin-mediapipe";
 
 const info = await init();
 console.log(info.modelsDir, info.cached);          // absolute cache dir + verified model names
@@ -199,9 +199,18 @@ await ensureModel("gesture_recognizer");           // downloads it again if allo
 await downloadModel("hand_landmarker", {
   onProgress: ({ received, total }) => console.log(received, total),
 });                                                // force re-download (needs allow-download)
+
+// Offline: import a model bundled with your app (disk only, SHA256-verified).
+const imported = await importModel("hand_landmarker", "/app/resources/hand_landmarker.task");
+console.log(imported.path, imported.size);
+
+// Custom / larger compatible model bytes bypass the cache and read_model IPC.
+const custom = await createTask("pose_landmarker", { modelBytes: customPoseTaskBytes });
 ```
 
 `ensureModel` self-heals a corrupt cache: when downloads are allowed it removes the bad file and fetches it again instead of failing. `listModels().error` distinguishes `MP_MODEL_MISSING` from `MP_MODEL_CORRUPT`.
+
+`importModel(name, sourcePath)` copies a locally bundled manifest model file into the cache after verifying its size and SHA256 and writing it atomically; it never touches the network (no `allow-download` needed). It rejects with `MP_MODEL_CORRUPT` when the source size/SHA256 does not match, `MP_IO` when the source cannot be read, and `MP_UNKNOWN_MODEL` for unknown model names. `createTask(kind, { modelBytes })` accepts a non-empty `Uint8Array` directly, skipping the disk cache and `read_model` IPC (useful for offline/self-trained `.task` files or larger official variants); it is not written to disk or the in-memory model cache and still needs the matching `kind`.
 
 ### 6. Pose landmarks — 33 points per pose
 
@@ -281,12 +290,12 @@ Every rejection carries a stable code with the `MP_` prefix, so you can branch o
 | `MP_MODEL_MISSING` | Model not cached and download was not requested |
 | `MP_DOWNLOAD_NOT_ALLOWED` | Model not cached and the `allow-download` permission is missing |
 | `MP_MODEL_DOWNLOAD_FAILED` | Every source failed (repo release, then official bucket), including downloaded bytes that failed SHA256 verification |
-| `MP_MODEL_CORRUPT` | A locally cached file failed the size/SHA256 check — `ensureModel` self-heals by re-downloading when allowed, or remove the file yourself |
+| `MP_MODEL_CORRUPT` | A locally cached file failed the size/SHA256 check, or an `importModel` source file's size/SHA256 does not match the manifest — `ensureModel` self-heals by re-downloading when allowed, or remove the file yourself |
 | `MP_UNKNOWN_MODEL` | Not one of `hand_landmarker` / `gesture_recognizer` / `pose_landmarker` / `face_detector` / `face_landmarker` |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
 | `MP_STREAM_RUNNING` | `processFrame` while that task is streaming, or a second stream for the same task |
 | `MP_STREAM_NOT_RUNNING` | Internal VIDEO-mode mismatch (not a stream pause) |
-| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` / `numPoses` / `numFaces` (integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean flag (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), invalid stream options, or an already-aborted `signal` |
+| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` / `numPoses` / `numFaces` (integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean flag (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), a `modelBytes` value that is not a non-empty `Uint8Array`, an empty/non-string `importModel` `sourcePath`, invalid stream options, or an already-aborted `signal` |
 | `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed to start |
 | `MP_IO` / `MP_UNKNOWN` | Filesystem failure / anything not normalized above |
 
@@ -334,7 +343,17 @@ On the JS side, turn each frame into an `ImageBitmap` and call `processFrame`, o
 
 - Inference runs **entirely on-device**. No frame ever leaves the machine.
 - The only network access is the optional model download, guarded by `allow-download`. Remove that permission and the app is fully offline.
-- To ship a fully offline app: ship the model files with your app and copy them into the directory `init()` reports as `modelsDir` (`<app_data_dir>/mediapipe/models`), keeping the manifest file names (`hand_landmarker.task`, `gesture_recognizer.task`, `pose_landmarker_lite.task`, `blaze_face_short_range.tflite`, `face_landmarker.task`). The local lookup verifies them against the pinned SHA256 and uses them without any network access; `ensureModel` has no path argument, so there is nothing else to point at. Custom `.task` files are not supported in 1.0.
+- To ship a fully offline app: bundle the model files with your app and import them once at startup with `importModel(name, resourcePath)` (for example the path to a Tauri resource/bundle file). The Rust side verifies the file's size and SHA256 against the pinned manifest and writes it atomically, with no network access and without `mediapipe:allow-download`:
+
+  ```ts
+  import { init, importModel, ensureModel, createTask } from "tauri-plugin-mediapipe";
+  await init();
+  await importModel("hand_landmarker", "/path/to/app/resources/hand_landmarker.task");
+  await ensureModel("hand_landmarker", { download: false }); // now served from the local cache
+  const task = await createTask("hand_landmarker");
+  ```
+
+  Manually copying the files into the directory `init()` reports as `modelsDir` (`<app_data_dir>/mediapipe/models`, keeping the manifest file names `hand_landmarker.task`, `gesture_recognizer.task`, `pose_landmarker_lite.task`, `blaze_face_short_range.tflite`, `face_landmarker.task`) still works. For arbitrary compatible `.task` files (custom or larger official variants), pass the bytes directly to `createTask(kind, { modelBytes })`; that skips the disk cache and `read_model` IPC.
 - `removeModel()` deletes only the cached model file; it never touches frames or logs.
 
 ## Prerequisites

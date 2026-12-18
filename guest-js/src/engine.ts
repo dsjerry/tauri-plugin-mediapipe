@@ -205,10 +205,16 @@ export async function createEntry<K extends ModelName>(
   assertInitialized();
 
   let bytes: Uint8Array;
-  try {
-    bytes = await cachedModelBytes(kind, options.cacheModelBytes !== false);
-  } catch (e) {
-    throw toMediaPipeError(e);
+  if (options.modelBytes !== undefined) {
+    // Caller-supplied bytes bypass the disk cache, read_model IPC and the
+    // in-memory model-byte cache; cacheModelBytes is ignored for this task.
+    bytes = options.modelBytes;
+  } else {
+    try {
+      bytes = await cachedModelBytes(kind, options.cacheModelBytes !== false);
+    } catch (e) {
+      throw toMediaPipeError(e);
+    }
   }
 
   let task: AnyTask;

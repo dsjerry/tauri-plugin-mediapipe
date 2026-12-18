@@ -23,7 +23,7 @@ test("the package root re-exports the ErrorCode type", () => {
   );
 });
 
-test("the runtime exports are the 14 frozen ones plus initInfo/isInitialized", () => {
+test("the runtime exports are the 15 frozen functions plus ErrorCodes and MediaPipeError", () => {
   assert.deepEqual(Object.keys(api).sort(), [
     "ErrorCodes",
     "MediaPipeError",
@@ -32,6 +32,7 @@ test("the runtime exports are the 14 frozen ones plus initInfo/isInitialized", (
     "dispose",
     "downloadModel",
     "ensureModel",
+    "importModel",
     "init",
     "initInfo",
     "isInitialized",

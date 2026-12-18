@@ -13,6 +13,7 @@
 import {
   ErrorCodes,
   MediaPipeError,
+  importModel,
   type Blendshape,
   type BoundingBox,
   type Category,
@@ -23,6 +24,7 @@ import {
   type Face,
   type FaceResult,
   type FrameSource,
+  type ImportResult,
   type Landmark,
   type ModelName,
   type Pose,
@@ -111,9 +113,20 @@ type _NewTaskOptions = Assert<
     IsEqual<CreateTaskOptions["minFacePresenceConfidence"], number | undefined> &
     IsEqual<CreateTaskOptions["minFaceSuppressionThreshold"], number | undefined> &
     IsEqual<CreateTaskOptions["outputFaceBlendshapes"], boolean | undefined> &
-    IsEqual<CreateTaskOptions["outputFacialTransformationMatrixes"], boolean | undefined>
+    IsEqual<CreateTaskOptions["outputFacialTransformationMatrixes"], boolean | undefined> &
+    IsEqual<CreateTaskOptions["modelBytes"], Uint8Array | undefined>
 >;
 type _TaskNumHandsUnchanged = Assert<IsEqual<Task["numHands"], number>>;
+
+/** Offline import surface: ImportResult shape and importModel signature. */
+type _ImportResultShape = Assert<
+  IsEqual<ImportResult["name"], ModelName> &
+    IsEqual<ImportResult["path"], string> &
+    IsEqual<ImportResult["size"], number>
+>;
+type _ImportModelSignature = Assert<
+  IsEqual<typeof importModel, (name: ModelName, sourcePath: string) => Promise<ImportResult>>
+>;
 
 export { code };
 export type {
@@ -143,4 +156,6 @@ export type {
   _FaceResultShape,
   _NewTaskOptions,
   _TaskNumHandsUnchanged,
+  _ImportResultShape,
+  _ImportModelSignature,
 };

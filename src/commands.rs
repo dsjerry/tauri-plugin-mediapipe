@@ -74,6 +74,14 @@ pub struct RemoveResult {
     pub path: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub name: &'static str,
+    pub path: String,
+    pub size: u64,
+}
+
 pub const PROGRESS_EVENT: &str = "mediapipe://model-progress";
 
 fn models_dir<R: Runtime>(app: &AppHandle<R>) -> MpResult<PathBuf> {
@@ -276,6 +284,36 @@ pub async fn read_model<R: Runtime>(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// Disk-only: imports a bundled model file from `source_path` into the cache
+/// after verifying its size and SHA256 against the manifest. Guarded by the
+/// default permission set (no network access needed).
+#[tauri::command]
+pub async fn import_model<R: Runtime>(
+    app: AppHandle<R>,
+    name: String,
+    source_path: String,
+) -> MpResult<ImportResult> {
+    let info = models::find(&name)?;
+    let dir = models_dir(&app)?;
+    let source = PathBuf::from(source_path);
+    // Take the same per-model lock as download/remove so an import cannot race
+    // a download or removal writing/renaming the same cached file.
+    let lock = download_lock(info.name);
+    let path = tauri::async_runtime::spawn_blocking(move || -> MpResult<PathBuf> {
+        let _guard = lock
+            .lock()
+            .map_err(|e| MpError::io(format!("download lock: {e}")))?;
+        models::import_into(&dir, info, &source)
+    })
+    .await
+    .map_err(|e| MpError::io(format!("import task panicked: {e}")))??;
+    Ok(ImportResult {
+        name: info.name,
+        path: path.display().to_string(),
+        size: info.size,
+    })
+}
+
 /// Disk-only: manifest + cache status for every model.
 #[tauri::command]
 pub async fn list_models<R: Runtime>(app: AppHandle<R>) -> MpResult<Vec<ModelEntry>> {
@@ -359,6 +397,16 @@ mod tests {
         })
         .unwrap();
         assert_eq!(removed["removed"], true);
+
+        let imported = serde_json::to_value(ImportResult {
+            name: "hand_landmarker",
+            path: "/tmp/model.task".into(),
+            size: 5,
+        })
+        .unwrap();
+        assert_eq!(imported["name"], "hand_landmarker");
+        assert_eq!(imported["path"], "/tmp/model.task");
+        assert_eq!(imported["size"], 5);
     }
 
     #[test]

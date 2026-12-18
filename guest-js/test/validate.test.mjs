@@ -7,6 +7,7 @@ import {
   MAX_NUM_HANDS,
   MAX_NUM_POSES,
   MODEL_NAMES,
+  assertImportSourcePath,
   assertModelName,
   assertOnResult,
   checkBoolean,
@@ -99,6 +100,23 @@ test("normalizeCreateTaskOptions validates every documented count and threshold 
     assertCode(() => normalizeCreateTaskOptions({ [field]: 1.1 }), ErrorCodes.INVALID_ARGUMENT);
   }
   assertCode(() => normalizeCreateTaskOptions({ delegate: "NPU" }), ErrorCodes.INVALID_ARGUMENT);
+});
+
+test("normalizeCreateTaskOptions validates modelBytes as a non-empty Uint8Array", () => {
+  const bytes = new Uint8Array([1, 2, 3]);
+  const opts = { modelBytes: bytes, cacheModelBytes: false };
+  assert.equal(normalizeCreateTaskOptions(opts), opts);
+  assert.equal(normalizeCreateTaskOptions({ modelBytes: bytes }).modelBytes, bytes);
+  for (const bad of [new Uint8Array(0), new ArrayBuffer(3), [1, 2, 3], "bytes", 42, null, {}]) {
+    assertCode(() => normalizeCreateTaskOptions({ modelBytes: bad }), ErrorCodes.INVALID_ARGUMENT);
+  }
+});
+
+test("assertImportSourcePath requires a non-empty string", () => {
+  assert.doesNotThrow(() => assertImportSourcePath("/tmp/hand_landmarker.task"));
+  for (const bad of ["", "   ", null, undefined, 42, {}, ["path"]]) {
+    assertCode(() => assertImportSourcePath(bad), ErrorCodes.INVALID_ARGUMENT);
+  }
 });
 
 test("normalizeCount enforces 1..max and fills in defaults", () => {
