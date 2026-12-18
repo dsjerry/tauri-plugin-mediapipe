@@ -9,7 +9,7 @@ import { getAdapter, type AnyTask, type NormalizedTaskConfig } from "./adapters.
 import { PromiseCache } from "./cache.js";
 import { ErrorCodes, MediaPipeError, toMediaPipeError } from "./errors.js";
 import { createSerialQueue, nextTimestamp, rememberClosedId, type SerialQueue } from "./lifecycle.js";
-import { assertModelName, normalizeCreateTaskOptions } from "./validate.js";
+import { assertModelName, normalizeCreateTaskOptions, normalizeUpdateTaskOptions } from "./validate.js";
 import { resolveFileset, type Fileset } from "./wasm.js";
 import type {
   CreateTaskOptions,
@@ -20,6 +20,7 @@ import type {
   ModelStatus,
   RemoveModelResult,
   ResultFor,
+  UpdateTaskOptions,
 } from "./types.js";
 
 export type { AnyTask } from "./adapters.js";
@@ -327,6 +328,39 @@ export function detectVideo<K extends ModelName>(
   const ts = nextTimestamp(nowMs, entry.lastTs);
   entry.lastTs = ts;
   return getAdapter(entry.kind).detectVideo(entry.task, frame, ts) as ResultFor<K>;
+}
+
+/**
+ * Applies a live option update through the task's serial queue. Options are
+ * validated before MediaPipe is called; only the supplied keys are passed to
+ * `task.setOptions()` (no `baseOptions`/`modelAssetBuffer`, no `runningMode`
+ * change), so the model is not reloaded and IMAGE/VIDEO mode is preserved.
+ * `Entry.config` is merged only after `setOptions()` succeeds; a failure
+ * leaves the config untouched and surfaces as a normalized `MediaPipeError`.
+ * A task closed before, during or after the await rejects with
+ * `MP_TASK_CLOSED`.
+ */
+export async function updateEntry(entry: Entry, update: UpdateTaskOptions): Promise<void> {
+  if (isEntryClosed(entry)) throw closedError();
+  const normalized = normalizeUpdateTaskOptions(update);
+  await entry.queue.run(async () => {
+    if (isEntryClosed(entry)) throw closedError();
+    const mapped = getAdapter(entry.kind).updateOptions(normalized);
+    if (Object.keys(mapped.options).length === 0) return;
+    try {
+      await (entry.task as unknown as { setOptions(options: Record<string, unknown>): Promise<void> }).setOptions(
+        mapped.options,
+      );
+    } catch (e) {
+      throw toMediaPipeError(e);
+    }
+    if (isEntryClosed(entry)) throw closedError();
+    entry.config = { ...entry.config, ...mapped.config };
+  });
+}
+
+function isEntryClosed(entry: Entry): boolean {
+  return entry.closed || (entry.mode as EntryMode) === "CLOSED";
 }
 
 export async function prepareStream(entry: Entry): Promise<void> {

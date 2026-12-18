@@ -117,6 +117,37 @@ stopStream(task);                                  // false if nothing was runni
 
 Only the latest frame is processed on each animation tick — nothing is queued, so a slow consumer never accumulates latency. `FrameSource` is `HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | HTMLImageElement | ImageData | VideoFrame`. While a task is streaming, `processFrame(task, …)` and a second `startStream(task, …)` on the same task reject with `MP_STREAM_RUNNING`.
 
+### Live task updates, stream controls and async iteration
+
+```ts
+import {
+  updateTask, pauseStream, resumeStream, streamStats, setStreamSource, streamFrames,
+} from "tauri-plugin-mediapipe";
+
+// Hot-update thresholds / counts without reloading the model or switching IMAGE/VIDEO mode.
+await updateTask(task, { numHands: 1, minHandDetectionConfidence: 0.7 });
+
+// Pause / resume a running stream; VIDEO mode and monotonic timestamps are kept.
+pauseStream(task);                      // false when there is no stream or it is already paused
+resumeStream(task);                     // false when there is no stream or it is not paused
+console.log(streamStats(task));         // { frames, skippedFrames, fps, avgProcessingMs, lastProcessingMs, lastResultAt, paused, lastError }
+setStreamSource(task, anotherVideo);    // hot-swap source; resets video dedupe, keeps timestamps monotonic
+
+// Async iterator over processed frames; shares the single-stream mutex with startStream.
+for await (const { result, frameIndex, timestampMs, processingMs } of streamFrames(task, video, {
+  maxFps: 24,
+  latestOnly: true,                     // default: keep only the latest unread result
+  // signal: abortSignal,
+})) {
+  if (frameIndex > 100) break;          // break/return() stops the stream and cleans up
+  drawSkeleton(result.hands[0]?.landmarks ?? []);
+}
+```
+
+`updateTask` accepts `UpdateTaskOptions` — the hot-updatable subset of `CreateTaskOptions` (counts, thresholds and the face landmarker output switches). It never reloads the model (`baseOptions`/`modelAssetBuffer` are not sent) and never changes running mode; non-object/null options, create-only fields (`delegate`, `warmup`, `cacheModelBytes`, `modelBytes`) or out-of-range values reject with `MP_INVALID_ARGUMENT`, and closed tasks reject with `MP_TASK_CLOSED`.
+
+`streamStats` returns live counters or the final snapshot of the last stopped/failed stream for that task id (bounded per-id cache, cleared when a new stream starts or on `dispose()`); it returns `null` if the task never streamed. `streamFrames` starts on the first `next()`; `break`/`return()`, `signal` abort, `stopStream(task)` and task close end iteration normally, while frame/task errors reject `next()` with the matching `MediaPipeError` and clean up. A pre-aborted signal yields an immediately-done iterator. With `latestOnly: true` (default) unread intermediate results are dropped and counted in `skippedFrames`; with `latestOnly: false` results are buffered in order up to 64 frames, dropping the oldest beyond that (also counted). Calling `streamFrames` for a task that is already streaming (or vice versa) rejects with `MP_STREAM_RUNNING`.
+
 ### Gestures → "Open_Palm", "Victory", "Thumb_Up", …
 
 ```ts
@@ -228,8 +259,14 @@ const custom = await createTask("pose_landmarker", { modelBytes: customPoseTaskB
 | `importModel(name, sourcePath)` | Import a locally bundled manifest model file into the cache after verifying size + SHA256; disk only, no network (`MP_MODEL_CORRUPT` on mismatch, `MP_IO` if unreadable, `MP_UNKNOWN_MODEL` for unknown names) |
 | `createTask(kind, options?)` | Create a task for `hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector` or `face_landmarker`; pass `options.modelBytes` to skip the cache and `read_model` IPC |
 | `processFrame(task, source)` | Single-frame inference on any `FrameSource` (`HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap`, `HTMLImageElement`, `ImageData`, `VideoFrame`) |
+| `updateTask(task, options)` | Hot-update task options (`UpdateTaskOptions`) through MediaPipe `setOptions(partial)`; no model reload, no running-mode switch; validates first (`MP_INVALID_ARGUMENT`), closed task (`MP_TASK_CLOSED`) |
 | `startStream(task, source, cb, opts?)` | Per-frame inference on the latest available frame; `opts.onError(e)` fires when a frame throws and stops the stream; `opts.maxFps` caps the frame rate; `opts.signal` stops on abort |
 | `stopStream(task)` | Stop streaming for that task |
+| `pauseStream(task)` | Pause a running stream (stops RAF, keeps VIDEO mode and task timestamps); `false` when no stream or already paused |
+| `resumeStream(task)` | Resume a paused stream without another `setOptions`; `false` when no stream or not paused |
+| `streamStats(task)` | `StreamStats` snapshot for the running stream or the last stopped/failed stream of that task id, else `null` |
+| `setStreamSource(task, source)` | Hot-swap the frame source of a running stream (resets video-time dedupe, keeps timestamps monotonic); `false` when no stream |
+| `streamFrames(task, source, opts?)` | `AsyncIterableIterator<FrameResult<K>>` sharing the stream mutex with `startStream`; options `maxFps`, `signal`, `latestOnly` (default `true`; `false` buffers up to 64 frames) |
 | `closeTask(task)` | Free the WASM graph |
 | `dispose()` | Close every task, release the engine and reset init state |
 
@@ -237,7 +274,7 @@ const custom = await createTask("pose_landmarker", { modelBytes: customPoseTaskB
 
 `startStream(task, source, onResult, opts?)` accepts `StartStreamOptions`: `onError?: (e: unknown) => void` (called when a frame throws; the stream stops afterwards), `maxFps?: number` (optional rate cap, default unlimited), `signal?: AbortSignal` (stops the stream on abort; an already-aborted signal rejects with `MP_INVALID_ARGUMENT`).
 
-Types: `HandResult`, `GestureResult`, `PoseResult`, `DetectionResult`, `FaceResult`, `Landmark`, `Category`, `Blendshape`, `CreateTaskOptions`, `Task<K>`, `ModelEntry`, `ImportResult`, `InitInfo`, `MediaPipeError`, `ErrorCodes`. `ResultFor<K>` maps each `ModelName` to its result type.
+Types: `HandResult`, `GestureResult`, `PoseResult`, `DetectionResult`, `FaceResult`, `Landmark`, `Category`, `Blendshape`, `CreateTaskOptions`, `UpdateTaskOptions`, `StreamStats`, `StreamFramesOptions`, `FrameResult<K>`, `Task<K>`, `ModelEntry`, `ImportResult`, `InitInfo`, `MediaPipeError`, `ErrorCodes`. `ResultFor<K>` maps each `ModelName` to its result type.
 
 ## Errors
 
@@ -256,7 +293,7 @@ Every rejection is a `MediaPipeError` with a stable `MP_`-prefixed `code`, so br
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
 | `MP_STREAM_RUNNING` | `processFrame` while streaming, or a second stream for the same task |
 | `MP_STREAM_NOT_RUNNING` | Internal VIDEO-mode mismatch (not a stream pause) |
-| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` / `numPoses` / `numFaces` (integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean switch (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), a `modelBytes` value that is not a non-empty `Uint8Array`, an empty/non-string `importModel` `sourcePath`, invalid stream options, or an already-aborted `signal` |
+| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` / `numPoses` / `numFaces` (integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean switch (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), a `modelBytes` value that is not a non-empty `Uint8Array`, an empty/non-string `importModel` `sourcePath`, invalid `startStream`/`streamFrames` options (`maxFps`, `latestOnly`, `signal`), an already-aborted `signal` passed to `startStream`, or `updateTask` options that are null/non-object, contain create-only fields (`delegate`, `warmup`, `cacheModelBytes`, `modelBytes`) or have invalid values |
 | `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed |
 | `MP_IO` / `MP_UNKNOWN` | Filesystem failure / anything not normalized above |
 

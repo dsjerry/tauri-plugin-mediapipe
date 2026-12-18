@@ -10,8 +10,8 @@ Every item below is marked with one of three states:
 | **experimental** | Usable, but the exact shape may still change in a minor release. Callers must not depend on the details. |
 | **internal** | Implementation detail. It exists in the tree, it may be called by the other half of the plugin, but it is **not** a supported entry point. It can change or disappear in any release without a major version bump. |
 
-Counts of the frozen surface: **17 npm runtime exports** (15 functions + 2 values),
-**31 exported TypeScript types**, **16 `MP_*` error codes**, **17 permission
+Counts of the frozen surface: **23 npm runtime exports** (21 functions + 2 values),
+**35 exported TypeScript types**, **16 `MP_*` error codes**, **17 permission
 identifiers** (16 command permissions + 1 permission set), **7 Rust commands**.
 The five manifest models are `hand_landmarker`, `gesture_recognizer`,
 `pose_landmarker`, `face_detector` and `face_landmarker`; their official bucket
@@ -21,7 +21,7 @@ URLs are version-pinned (`/float16/1/`).
 
 ## 1. npm runtime exports (`tauri-plugin-mediapipe`)
 
-Source: `guest-js/src/index.ts`. All 17 runtime exports are **frozen**.
+Source: `guest-js/src/index.ts`. All 23 runtime exports are **frozen**.
 
 | Export | State | Signature | Result / notes |
 | --- | --- | --- | --- |
@@ -35,17 +35,49 @@ Source: `guest-js/src/index.ts`. All 17 runtime exports are **frozen**.
 | `importModel` | frozen | `importModel(name: ModelName, sourcePath: string): Promise<ImportResult>` | Copies a locally bundled manifest model file (`.task`/`.tflite`) into the cache after verifying its size and SHA256; disk only, no network and no `allow-download` needed. Rejects `MP_MODEL_CORRUPT` when the source size/SHA256 does not match, `MP_IO` when the source cannot be read, `MP_UNKNOWN_MODEL` for unknown model names, and `MP_INVALID_ARGUMENT` for an empty/non-string `sourcePath`. On success the cached bytes for `name` are forgotten. |
 | `createTask` | frozen | `createTask<K extends ModelName>(kind: K, opts?: CreateTaskOptions): Promise<Task<K>>` | Creates a task; the model must already be cached unless `opts.modelBytes` supplies compatible bytes directly (skipping the cache and `read_model` IPC). GPU falls back to CPU automatically. |
 | `processFrame` | frozen | `processFrame<K extends ModelName>(task: Task<K> \| string, frame: FrameSource): Promise<ResultFor<K>>` | One frame in IMAGE mode. Rejects `MP_STREAM_RUNNING` if the task is streaming. |
+| `updateTask` | frozen | `updateTask(task: Task \| string, options: UpdateTaskOptions): Promise<void>` | Live option update through MediaPipe `setOptions(partial)`; never reloads the model (`baseOptions`/`modelAssetBuffer` are not sent) and never switches running mode. Options are validated first (non-object/null, create-only fields and invalid values reject `MP_INVALID_ARGUMENT`); closed tasks reject `MP_TASK_CLOSED`. Task lookup matches `processFrame` (`MP_NOT_INITIALIZED` before `init()`, `MP_TASK_NOT_FOUND` for unknown ids). `Entry.config` is updated only after `setOptions()` succeeds. |
 | `startStream` | frozen | `startStream<K extends ModelName>(task: Task<K> \| string, source: FrameSource, onResult: (r: ResultFor<K>) => void, opts?: StartStreamOptions): Promise<void>` | Latest-frame-only RAF loop. |
 | `stopStream` | frozen | `stopStream(task: Task \| string): boolean` | `false` when no stream was running. |
+| `pauseStream` | frozen | `pauseStream(task: Task \| string): boolean` | Stops RAF scheduling for a running stream while keeping VIDEO mode and the task-wide timestamp; `false` when there is no stream or it is already paused. |
+| `resumeStream` | frozen | `resumeStream(task: Task \| string): boolean` | Resumes a paused stream with monotonic timestamps and no extra `setOptions` call; `false` when there is no stream or it is not paused. |
+| `streamStats` | frozen | `streamStats(task: Task \| string): StreamStats \| null` | Snapshot of the running stream, or the final snapshot of the last stopped/failed stream for that task id (bounded cache, cleared on the next start for that task and on `dispose()`); `null` if the task never streamed. |
+| `setStreamSource` | frozen | `setStreamSource(task: Task \| string, source: FrameSource): boolean` | Hot-swaps a running stream's frame source, resets that source's video-time dedupe state and keeps task timestamps monotonic; `false` when there is no stream. |
+| `streamFrames` | frozen | `streamFrames<K extends ModelName>(task: Task<K> \| string, source: FrameSource, opts?: StreamFramesOptions): AsyncIterableIterator<FrameResult<K>>` | Async iterator sharing the single-stream registry/mutex with `startStream`. Starts on the first `next()`; `break`/`return()`, `signal` abort, `stopStream()` and task close end iteration normally; frame/task errors reject `next()` with the corresponding `MediaPipeError` and clean up. `latestOnly` defaults to `true` (keep only latest unread result, dropped ones count in `skippedFrames`); `false` buffers in order up to 64 frames, dropping the oldest (also counted). A pre-aborted signal finishes immediately without starting. |
 | `closeTask` | frozen | `closeTask(task: Task \| string): Promise<void>` | Later calls with the same id reject with `MP_TASK_CLOSED`. |
 | `dispose` | frozen | `dispose(): Promise<void>` | Closes every task and stream and resets engine state (fileset, init state, model-byte cache); `init()` may be called again afterwards. |
 | `ErrorCodes` | frozen | `Record<string, "MP_*">` | The stable error-code table (section 3). |
 | `MediaPipeError` | frozen | `class MediaPipeError extends Error { readonly code: ErrorCode }` | Every rejection thrown by this package is a `MediaPipeError`; `message` is prefixed with the code. |
 | `toMediaPipeError` | frozen | `toMediaPipeError(e: unknown): MediaPipeError` | Normalizes anything thrown by `invoke()` or the engine. |
 
+### Live updates and stream controls (1.x additions)
+
+`updateTask` validates its options before touching MediaPipe and maps only the
+supplied, kind-applicable fields to a partial `setOptions()` object (for
+example `face_detector` maps `minFaceDetectionConfidence` →
+`minDetectionConfidence` and `minFaceSuppressionThreshold` →
+`minSuppressionThreshold`). `baseOptions`, `modelAssetBuffer` and `runningMode`
+are never sent, so the model is not reloaded and IMAGE/VIDEO mode is preserved.
+The task's stored config is merged only after `setOptions()` resolves; a
+rejected `setOptions()` leaves it unchanged and produces a normalized
+`MediaPipeError`.
+
+The stream controls extend the existing `startStream`/`stopStream` signatures
+without changing them. `pauseStream`/`resumeStream` keep VIDEO mode and the
+task-wide monotonic timestamp; `setStreamSource` resets the video-time dedupe
+state of the new source without rewinding timestamps. `streamStats` returns a
+snapshot of the live stream, or of the last stopped/failed stream for that task
+id (a bounded per-task-id cache that is cleared when a new stream starts for
+that id and on `dispose()`). `streamFrames` returns a lazy async iterator that
+shares the single-stream registry and scheduler with `startStream`; its first
+`next()` starts the stream and reports initialization/option/task errors as
+rejected promises. Breaking out of the loop, aborting its signal, calling
+`stopStream` or closing the task ends iteration normally; a frame/task error
+rejects `next()` with the corresponding `MediaPipeError` and cleans up the
+stream.
+
 ### Exported TypeScript types (`export type * from "./types.js"` plus `ErrorCode`)
 
-All 31 types are **frozen** (the ten new result/option types were added in
+All 35 types are **frozen** (newer result/option/stream types were added in
 1.x; additions are allowed, removals or semantic changes require 2.0).
 
 | Type | State | Shape |
@@ -69,6 +101,7 @@ All 31 types are **frozen** (the ten new result/option types were added in
 | `FaceResult` | frozen | `{ faces: Face[] }` |
 | `ResultFor<K>` | frozen | `hand_landmarker`→`HandResult`, `gesture_recognizer`→`GestureResult`, `pose_landmarker`→`PoseResult`, `face_detector`→`DetectionResult`, `face_landmarker`→`FaceResult` |
 | `FrameSource` | frozen | `HTMLVideoElement \| HTMLCanvasElement \| OffscreenCanvas \| ImageBitmap \| HTMLImageElement \| ImageData \| VideoFrame` |
+| `UpdateTaskOptions` | frozen | `{ numHands?; numPoses?; numFaces?; minHandDetectionConfidence?; minHandPresenceConfidence?; minPoseDetectionConfidence?; minPosePresenceConfidence?; minFaceDetectionConfidence?; minFacePresenceConfidence?; minFaceSuppressionThreshold?; minTrackingConfidence?; outputFaceBlendshapes?; outputFacialTransformationMatrixes? }` — hot-updatable subset of `CreateTaskOptions`; excludes `delegate`, `warmup`, `cacheModelBytes` and `modelBytes` (passing a create-only field at runtime rejects `MP_INVALID_ARGUMENT`). Counts are integers 1–8, thresholds 0–1 and booleans must be booleans; per-kind applicability matches `CreateTaskOptions` (unused valid options are ignored) |
 | `CreateTaskOptions` | frozen | `{ delegate?; warmup?; cacheModelBytes?; modelBytes?: Uint8Array; minTrackingConfidence?; numHands?; minHandDetectionConfidence?; minHandPresenceConfidence?; numPoses?; minPoseDetectionConfidence?; minPosePresenceConfidence?; numFaces?; minFaceDetectionConfidence?; minFacePresenceConfidence?; minFaceSuppressionThreshold?; outputFaceBlendshapes?; outputFacialTransformationMatrixes? }` — per-kind applicability is documented in `types.ts`; valid options a kind does not use are ignored, counts must be integers 1–8, thresholds 0–1 and booleans must be booleans (otherwise `MP_INVALID_ARGUMENT`). `modelBytes` must be a non-empty `Uint8Array`; it bypasses the disk cache and `read_model` IPC, takes precedence over `cacheModelBytes`, and is never stored in the in-memory model-byte cache. |
 | `Task<K>` | frozen | `{ readonly id: string; readonly kind: K; readonly delegate: Delegate; readonly numHands: number; readonly warmupMs: number; readonly closed: boolean }` — `numHands` is `0` for pose/face tasks, which do not track hands |
 | `DownloadProgress` | frozen | `{ name: ModelName; received: number; total: number }` |
@@ -81,12 +114,14 @@ All 31 types are **frozen** (the ten new result/option types were added in
 | `DownloadModelOptions` | frozen | `{ onProgress?: (p: DownloadProgress) => void }` |
 | `InitOptions` | frozen | `{ wasmBasePath?: string }` |
 | `StartStreamOptions` | frozen | `{ onError?: (e: unknown) => void; maxFps?: number; signal?: AbortSignal }` |
+| `StreamStats` | frozen | `{ frames: number; skippedFrames: number; fps: number; avgProcessingMs: number; lastProcessingMs: number; lastResultAt: number \| null; paused: boolean; lastError: MediaPipeError \| null }` — `frames` counts processed/delivered frames; `skippedFrames` counts ticks skipped due to no new frame, `maxFps`, pause, plus iterator results dropped by `latestOnly`/the 64-frame buffer cap; `fps` is the processed count in the last ~1 s window; timings are measured around `detectVideo`; `lastResultAt` is the `performance.now()` time of the last successful result |
+| `StreamFramesOptions` | frozen | `{ maxFps?: number; signal?: AbortSignal; latestOnly?: boolean }` — `latestOnly` defaults to `true`; `maxFps` must be a positive finite number and `latestOnly` a boolean (else first `next()` rejects `MP_INVALID_ARGUMENT`) |
+| `FrameResult<K>` | frozen | `{ result: ResultFor<K>; timestampMs: number; frameIndex: number; processingMs: number }` — `frameIndex` is 0-based; `timestampMs` is the monotonic timestamp passed to `detectVideo`; `processingMs` is the frame's `detectVideo` time |
 
 > **`ErrorCode` is exported from the package root.** The type is defined in
 > `guest-js/src/errors.ts` and re-exported by `guest-js/src/index.ts`
 > (`export type { ErrorCode } from "./errors.js";`). It is a type-only export —
-> the runtime exports are unchanged (still the 17 values and functions listed
-> above). Two guards keep it from disappearing again:
+> the runtime exports are the 23 values and functions listed above. Two guards keep it from disappearing again:
 > `guest-js/test/types/export-surface.ts` (a `tsc --noEmit` fixture that fails
 > to compile if the export is dropped, wired into `npm test` via
 > `npm run check:types`) and `guest-js/test/errorcode.test.mjs` (asserts the
@@ -152,7 +187,7 @@ values below.
 | `MP_TASK_CLOSED` | frozen | guest | The task was closed. |
 | `MP_STREAM_NOT_RUNNING` | frozen | guest | The task is not in VIDEO mode. |
 | `MP_STREAM_RUNNING` | frozen | guest | The task already has a stream / is streaming. |
-| `MP_INVALID_ARGUMENT` | frozen | guest | An option is invalid: a count (`numHands` / `numPoses` / `numFaces`, integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean flag (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), a `modelBytes` value that is not a non-empty `Uint8Array`, an empty/non-string `importModel` `sourcePath`, invalid stream options, or an already-aborted `signal`. |
+| `MP_INVALID_ARGUMENT` | frozen | guest | An option is invalid: a count (`numHands` / `numPoses` / `numFaces`, integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean flag (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), a `modelBytes` value that is not a non-empty `Uint8Array`, an empty/non-string `importModel` `sourcePath`, invalid `startStream`/`streamFrames` options (`maxFps`, `latestOnly`, `signal`), an already-aborted `signal` passed to `startStream`, or `updateTask` options that are null/non-object, contain create-only fields (`delegate`, `warmup`, `cacheModelBytes`, `modelBytes`, `runningMode`, `baseOptions`, `modelAssetBuffer`) or have out-of-range/non-boolean values. |
 | `MP_ENGINE_INIT_FAILED` | frozen | guest | MediaPipe refused to create the task (both GPU and CPU failed). |
 | `MP_PERMISSION_DENIED` | frozen | guest | Tauri's own permission check rejected the command. |
 | `MP_IO` | frozen | Rust | A filesystem error (including an unreadable `importModel` source file). |

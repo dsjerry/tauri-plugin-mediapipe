@@ -1,4 +1,4 @@
-import type { ErrorCode } from "./errors.js";
+import type { ErrorCode, MediaPipeError } from "./errors.js";
 
 /** Models in the plugin manifest. */
 export type ModelName =
@@ -224,6 +224,52 @@ export interface CreateTaskOptions {
   modelBytes?: Uint8Array;
 }
 
+/**
+ * Options that can be changed on a live task with `updateTask`. Only
+ * MediaPipe options that can be applied with `setOptions(partial)` without
+ * reloading the model or switching running mode are included: `delegate`,
+ * `warmup`, `cacheModelBytes` and `modelBytes` are create-only.
+ *
+ * Validation matches `CreateTaskOptions`: counts are integers 1–8,
+ * confidence thresholds are finite numbers in 0–1, and boolean switches must
+ * be booleans; anything else rejects with `MP_INVALID_ARGUMENT`. Options a
+ * task kind does not use are ignored, as in `createTask`.
+ */
+export interface UpdateTaskOptions {
+  /** Max hands tracked per frame, integer 1–8. Used by hand/gesture tasks. */
+  numHands?: number;
+  /** Minimum hand-detection confidence (0–1). Used by hand/gesture tasks. */
+  minHandDetectionConfidence?: number;
+  /** Minimum hand-presence confidence (0–1). Used by hand/gesture tasks. */
+  minHandPresenceConfidence?: number;
+  /** Minimum tracking confidence for VIDEO mode (0–1). Used by hand/gesture/pose/face-landmarker tasks. */
+  minTrackingConfidence?: number;
+  /** Max poses tracked per frame, integer 1–8. Used by `pose_landmarker`. */
+  numPoses?: number;
+  /** Minimum pose-detection confidence (0–1). Used by `pose_landmarker`. */
+  minPoseDetectionConfidence?: number;
+  /** Minimum pose-presence confidence (0–1). Used by `pose_landmarker`. */
+  minPosePresenceConfidence?: number;
+  /** Max faces detected per frame, integer 1–8. Used by `face_landmarker`. */
+  numFaces?: number;
+  /**
+   * Minimum face-detection confidence (0–1). Used by `face_detector` (mapped
+   * to MediaPipe `minDetectionConfidence`) and `face_landmarker`.
+   */
+  minFaceDetectionConfidence?: number;
+  /** Minimum face-presence confidence (0–1). Used by `face_landmarker`. */
+  minFacePresenceConfidence?: number;
+  /**
+   * NMS overlap threshold for faces (0–1). Used by `face_detector` (mapped to
+   * MediaPipe `minSuppressionThreshold`).
+   */
+  minFaceSuppressionThreshold?: number;
+  /** Whether `face_landmarker` returns blendshapes. Used by `face_landmarker`. */
+  outputFaceBlendshapes?: boolean;
+  /** Whether `face_landmarker` returns facial transformation matrices. Used by `face_landmarker`. */
+  outputFacialTransformationMatrixes?: boolean;
+}
+
 export interface Task<K extends ModelName = ModelName> {
   readonly id: string;
   readonly kind: K;
@@ -308,6 +354,51 @@ export interface InitOptions {
    * Vite/rollup turn into static assets in production builds.
    */
   wasmBasePath?: string;
+}
+
+/**
+ * Snapshot of a stream's runtime counters. `frames` counts frames that were
+ * processed and delivered, `skippedFrames` counts animation ticks skipped
+ * because there was no new frame, because of `maxFps`, because the stream was
+ * paused, plus iterator results dropped by `latestOnly` / the buffer cap.
+ * `fps` is the number of processed frames in the last ~1 s window;
+ * `avgProcessingMs` / `lastProcessingMs` are measured around `detectVideo`
+ * (`lastProcessingMs` is `0` before the first frame); `lastResultAt` is the
+ * `performance.now()` time of the last successful result (`null` before one);
+ * `lastError` is the last frame/callback error, if the stream failed.
+ */
+export interface StreamStats {
+  frames: number;
+  skippedFrames: number;
+  fps: number;
+  avgProcessingMs: number;
+  lastProcessingMs: number;
+  lastResultAt: number | null;
+  paused: boolean;
+  lastError: MediaPipeError | null;
+}
+
+export interface StreamFramesOptions {
+  /** Caps the processing rate in frames per second. Must be a positive finite number. */
+  maxFps?: number;
+  /** Aborting ends the iterator normally (done, no error). A pre-aborted signal never starts the stream. */
+  signal?: AbortSignal;
+  /**
+   * Default `true`: if the consumer is slower than the stream, only the latest
+   * unread result is kept; older unread results are dropped and counted in
+   * `skippedFrames`. Set `false` to buffer results in order, up to 64 frames
+   * (the oldest is dropped and counted in `skippedFrames` beyond that).
+   */
+  latestOnly?: boolean;
+}
+
+/** One item yielded by `streamFrames`. `frameIndex` is 0-based and counts processed frames. */
+export interface FrameResult<K extends ModelName> {
+  result: ResultFor<K>;
+  /** Task-wide monotonic timestamp (ms) passed to `detectVideo`. */
+  timestampMs: number;
+  frameIndex: number;
+  processingMs: number;
 }
 
 export interface StartStreamOptions {

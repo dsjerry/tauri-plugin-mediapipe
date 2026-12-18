@@ -117,6 +117,37 @@ stopStream(task);                                  // 没有在跑的任务时�
 
 每个动画帧只取最新一帧处理、不排队，所以消费端再慢也不会累积延迟。`FrameSource` 为 `HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | HTMLImageElement | ImageData | VideoFrame`。任务在流式处理期间，对同一任务调 `processFrame(task, …)` 或重复 `startStream(task, …)` 会以 `MP_STREAM_RUNNING` 拒绝。
 
+### 运行时更新、流控制与异步迭代
+
+```ts
+import {
+  updateTask, pauseStream, resumeStream, streamStats, setStreamSource, streamFrames,
+} from "tauri-plugin-mediapipe";
+
+// 运行时更新阈值 / 数量，不重载模型，也不切换 IMAGE/VIDEO 模式。
+await updateTask(task, { numHands: 1, minHandDetectionConfidence: 0.7 });
+
+// 暂停 / 恢复正在跑的流；保持 VIDEO 模式与单调时间戳。
+pauseStream(task);                      // 没有流或已暂停时返回 false
+resumeStream(task);                     // 没有流或未暂停时返回 false
+console.log(streamStats(task));         // { frames, skippedFrames, fps, avgProcessingMs, lastProcessingMs, lastResultAt, paused, lastError }
+setStreamSource(task, anotherVideo);    // 热切换源：重置视频去重状态，时间戳保持单调
+
+// 异步迭代处理结果；与 startStream 共享同一任务只能开一个流的互斥。
+for await (const { result, frameIndex, timestampMs, processingMs } of streamFrames(task, video, {
+  maxFps: 24,
+  latestOnly: true,                     // 默认：消费者慢时只保留最新未读结果
+  // signal: abortSignal,
+})) {
+  if (frameIndex > 100) break;          // break/return() 会停止流并清理
+  drawSkeleton(result.hands[0]?.landmarks ?? []);
+}
+```
+
+`updateTask` 接收 `UpdateTaskOptions` —— `CreateTaskOptions` 中可热更新的子集（数量、阈值、人脸关键点输出开关）。它不会重载模型（不发送 `baseOptions`/`modelAssetBuffer`），也不会切换运行模式；非对象/`null` 选项、仅创建期字段（`delegate`、`warmup`、`cacheModelBytes`、`modelBytes`）或越界值都会以 `MP_INVALID_ARGUMENT` 拒绝，已关闭任务以 `MP_TASK_CLOSED` 拒绝。
+
+`streamStats` 返回运行中流的计数器，或该任务 id 上一次停止/失败流的最终快照（按 id 有界的缓存，下次该 id 启动新流或 `dispose()` 时清除）；从未开过流时返回 `null`。`streamFrames` 在首次 `next()` 时启动；`break`/`return()`、`signal` abort、`stopStream(task)` 和任务关闭都会正常结束迭代，而帧/任务错误会以对应的 `MediaPipeError` 拒绝 `next()` 并清理。启动前已 abort 的 signal 会直接得到已结束的迭代器。`latestOnly: true`（默认）时丢弃未读中间结果并计入 `skippedFrames`；`latestOnly: false` 时按顺序缓冲最多 64 帧，超出丢弃最旧帧（同样计入）。任务已在流式处理时调用 `streamFrames`（或反向调用 `startStream`）会以 `MP_STREAM_RUNNING` 拒绝。
+
 ### 手势 → “Open_Palm”、“Victory”、“Thumb_Up” …
 
 ```ts
@@ -228,8 +259,14 @@ const custom = await createTask("pose_landmarker", { modelBytes: customPoseTaskB
 | `importModel(name, sourcePath)` | 校验大小 + SHA256 后把随应用分发的 manifest 模型文件导入缓存；只动磁盘、不触网（不匹配为 `MP_MODEL_CORRUPT`，读不到为 `MP_IO`，未知模型名为 `MP_UNKNOWN_MODEL`） |
 | `createTask(kind, options?)` | 创建 `hand_landmarker` / `gesture_recognizer` / `pose_landmarker` / `face_detector` / `face_landmarker` 任务；传 `options.modelBytes` 可跳过缓存与 `read_model` IPC |
 | `processFrame(task, source)` | 单帧推理，source 支持任意 `FrameSource`（`HTMLVideoElement`、`HTMLCanvasElement`、`OffscreenCanvas`、`ImageBitmap`、`HTMLImageElement`、`ImageData`、`VideoFrame`） |
+| `updateTask(task, options)` | 通过 MediaPipe `setOptions(partial)` 热更新任务选项（`UpdateTaskOptions`）；不重载模型、不切换模式；先校验（`MP_INVALID_ARGUMENT`），已关闭任务为 `MP_TASK_CLOSED` |
 | `startStream(task, source, cb, opts?)` | 按动画帧推理最新可用的一帧；`opts.onError(e)` 在帧抛错时触发并停止流；`opts.maxFps` 限制帧率；`opts.signal` 在 abort 时停止流 |
 | `stopStream(task)` | 停止该任务的流 |
+| `pauseStream(task)` | 暂停运行中的流（停掉 RAF，保持 VIDEO 模式与任务时间戳）；没有流或已暂停时返回 `false` |
+| `resumeStream(task)` | 恢复已暂停的流（不会重复 `setOptions`）；没有流或未暂停时返回 `false` |
+| `streamStats(task)` | 返回运行中流或该任务 id 上一次停止/失败流的 `StreamStats` 快照，否则 `null` |
+| `setStreamSource(task, source)` | 热切换运行中流的帧源（重置视频时间去重，保持时间戳单调）；没有流时返回 `false` |
+| `streamFrames(task, source, opts?)` | `AsyncIterableIterator<FrameResult<K>>`，与 `startStream` 共享单流互斥；选项 `maxFps`、`signal`、`latestOnly`（默认 `true`；`false` 时最多缓冲 64 帧） |
 | `closeTask(task)` | 释放 WASM 图 |
 | `dispose()` | 关闭所有任务、释放引擎并重置初始化状态 |
 
@@ -237,7 +274,7 @@ const custom = await createTask("pose_landmarker", { modelBytes: customPoseTaskB
 
 `startStream(task, source, onResult, opts?)` 的 `StartStreamOptions`：`onError?: (e: unknown) => void`（某帧抛错时调用，随后流停止）、`maxFps?: number`（可选帧率上限，默认不限制）、`signal?: AbortSignal`（abort 时停止流；启动前已 abort 会以 `MP_INVALID_ARGUMENT` 拒绝）。
 
-类型：`HandResult`、`GestureResult`、`PoseResult`、`DetectionResult`、`FaceResult`、`Landmark`、`Category`、`Blendshape`、`CreateTaskOptions`、`Task<K>`、`ModelEntry`、`ImportResult`、`InitInfo`、`MediaPipeError`、`ErrorCodes`。`ResultFor<K>` 把每个 `ModelName` 映射到对应结果类型。
+类型：`HandResult`、`GestureResult`、`PoseResult`、`DetectionResult`、`FaceResult`、`Landmark`、`Category`、`Blendshape`、`CreateTaskOptions`、`UpdateTaskOptions`、`StreamStats`、`StreamFramesOptions`、`FrameResult<K>`、`Task<K>`、`ModelEntry`、`ImportResult`、`InitInfo`、`MediaPipeError`、`ErrorCodes`。`ResultFor<K>` 把每个 `ModelName` 映射到对应结果类型。
 
 ## 错误码
 
@@ -256,7 +293,7 @@ const custom = await createTask("pose_landmarker", { modelBytes: customPoseTaskB
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | id 不存在 / 任务已关闭 |
 | `MP_STREAM_RUNNING` | 任务正在流式处理时调用 `processFrame`，或同一任务重复开流 |
 | `MP_STREAM_NOT_RUNNING` | 内部 VIDEO 模式不匹配（不是“流已暂停”） |
-| `MP_INVALID_ARGUMENT` | 选项非法：`numHands` / `numPoses` / `numFaces`（1–8 的整数）、`delegate`、任意置信度阈值（0–1）、非 boolean 开关（`warmup`、`cacheModelBytes`、`outputFaceBlendshapes`、`outputFacialTransformationMatrixes`）、不是非空 `Uint8Array` 的 `modelBytes`、空或非字符串的 `importModel` `sourcePath`、非法流选项，或启动前已 abort 的 `signal` |
+| `MP_INVALID_ARGUMENT` | 选项非法：`numHands` / `numPoses` / `numFaces`（1–8 的整数）、`delegate`、任意置信度阈值（0–1）、非 boolean 开关（`warmup`、`cacheModelBytes`、`outputFaceBlendshapes`、`outputFacialTransformationMatrixes`）、不是非空 `Uint8Array` 的 `modelBytes`、空或非字符串的 `importModel` `sourcePath`、非法 `startStream`/`streamFrames` 选项（`maxFps`、`latestOnly`、`signal`）、传给 `startStream` 且启动前已 abort 的 `signal`，或 `updateTask` 选项为 null/非对象、包含仅创建期字段（`delegate`、`warmup`、`cacheModelBytes`、`modelBytes`）或值非法 |
 | `MP_ENGINE_INIT_FAILED` | GPU **与** CPU 两种 delegate 都启动失败 |
 | `MP_IO` / `MP_UNKNOWN` | 文件系统错误 / 上面没归一化的其他错误 |
 
