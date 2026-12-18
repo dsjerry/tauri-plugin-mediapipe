@@ -49,7 +49,28 @@ pub const MODELS: &[ModelInfo] = &[
         file: "gesture_recognizer.task",
         sha256: "97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482",
         size: 8_373_440,
-        official_url: "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/latest/gesture_recognizer.task",
+        official_url: "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
+    },
+    ModelInfo {
+        name: "pose_landmarker",
+        file: "pose_landmarker_lite.task",
+        sha256: "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a",
+        size: 5_777_746,
+        official_url: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+    },
+    ModelInfo {
+        name: "face_detector",
+        file: "blaze_face_short_range.tflite",
+        sha256: "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f",
+        size: 229_746,
+        official_url: "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+    },
+    ModelInfo {
+        name: "face_landmarker",
+        file: "face_landmarker.task",
+        sha256: "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+        size: 3_758_596,
+        official_url: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
     },
 ];
 
@@ -663,7 +684,66 @@ mod tests {
             find("gesture_recognizer").unwrap().file,
             "gesture_recognizer.task"
         );
+        assert_eq!(
+            find("pose_landmarker").unwrap().file,
+            "pose_landmarker_lite.task"
+        );
+        assert_eq!(
+            find("face_detector").unwrap().file,
+            "blaze_face_short_range.tflite"
+        );
+        assert_eq!(
+            find("face_landmarker").unwrap().file,
+            "face_landmarker.task"
+        );
         assert!(find("nope").unwrap_err().code == UNKNOWN_MODEL);
+    }
+
+    #[test]
+    fn manifest_names_and_files_are_unique() {
+        let mut names: Vec<&str> = known_names();
+        assert_eq!(
+            names,
+            vec![
+                "hand_landmarker",
+                "gesture_recognizer",
+                "pose_landmarker",
+                "face_detector",
+                "face_landmarker",
+            ]
+        );
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), MODELS.len());
+
+        let mut files: Vec<&str> = MODELS.iter().map(|m| m.file).collect();
+        files.sort_unstable();
+        files.dedup();
+        assert_eq!(files.len(), MODELS.len());
+    }
+
+    #[test]
+    fn official_urls_are_version_pinned() {
+        for info in MODELS {
+            assert!(
+                info.official_url.starts_with("https://storage.googleapis.com/mediapipe-models/"),
+                "{}: {}",
+                info.name,
+                info.official_url
+            );
+            assert!(
+                !info.official_url.contains("/latest/"),
+                "{} must pin a version instead of /latest/: {}",
+                info.name,
+                info.official_url
+            );
+            assert!(
+                info.official_url.contains("/float16/1/"),
+                "{} should pin the float16/1 bucket path: {}",
+                info.name,
+                info.official_url
+            );
+        }
     }
 
     #[test]

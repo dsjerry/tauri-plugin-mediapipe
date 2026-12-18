@@ -11,8 +11,11 @@ Every item below is marked with one of three states:
 | **internal** | Implementation detail. It exists in the tree, it may be called by the other half of the plugin, but it is **not** a supported entry point. It can change or disappear in any release without a major version bump. |
 
 Counts of the frozen surface: **16 npm runtime exports** (14 functions + 2 values),
-**21 exported TypeScript types**, **16 `MP_*` error codes**, **15 permission
+**30 exported TypeScript types**, **16 `MP_*` error codes**, **15 permission
 identifiers** (14 command permissions + 1 permission set), **6 Rust commands**.
+The five manifest models are `hand_landmarker`, `gesture_recognizer`,
+`pose_landmarker`, `face_detector` and `face_landmarker`; their official bucket
+URLs are version-pinned (`/float16/1/`).
 
 ---
 
@@ -41,22 +44,32 @@ Source: `guest-js/src/index.ts`. All 16 runtime exports are **frozen**.
 
 ### Exported TypeScript types (`export type * from "./types.js"` plus `ErrorCode`)
 
-All 21 types are **frozen**.
+All 30 types are **frozen** (the nine new result/option types were added in
+1.x; additions are allowed, removals or semantic changes require 2.0).
 
 | Type | State | Shape |
 | --- | --- | --- |
 | `ErrorCode` | frozen | `(typeof ErrorCodes)[keyof typeof ErrorCodes]` — re-exported from the package root (`export type { ErrorCode } from "./errors.js"`), so the union of the stable `MP_*` codes is directly importable |
-| `ModelName` | frozen | `"hand_landmarker" \| "gesture_recognizer"` |
+| `ModelName` | frozen | `"hand_landmarker" \| "gesture_recognizer" \| "pose_landmarker" \| "face_detector" \| "face_landmarker"` |
 | `Delegate` | frozen | `"GPU" \| "CPU"` |
-| `Landmark` | frozen | `{ x: number; y: number; z: number }` |
+| `Landmark` | frozen | `{ x: number; y: number; z: number; visibility?: number; presence?: number }` — `visibility`/`presence` are copied when MediaPipe provides them and omitted otherwise (hand results stay `{ x, y, z }` when absent) |
 | `HandLandmarks` | frozen | `{ handedness: string; handednessScore: number; landmarks: Landmark[]; worldLandmarks: Landmark[] }` — 21 landmarks each |
 | `Gesture` | frozen | `{ categoryName: string; score: number; handIndex: number }` |
 | `HandResult` | frozen | `{ hands: HandLandmarks[] }` |
 | `GestureResult` | frozen | `HandResult & { gestures: Gesture[] }` |
-| `ResultFor<K>` | frozen | `K extends "hand_landmarker" ? HandResult : GestureResult` |
+| `Pose` | frozen | `{ landmarks: Landmark[]; worldLandmarks: Landmark[] }` — 33 normalized + 33 world landmarks; pose segmentation masks are not exposed |
+| `PoseResult` | frozen | `{ poses: Pose[] }` |
+| `BoundingBox` | frozen | `{ originX: number; originY: number; width: number; height: number; angle?: number }` |
+| `Category` | frozen | `{ index: number; categoryName: string; displayName?: string; score: number }` — `displayName` is present only when MediaPipe returns a non-empty one |
+| `Detection` | frozen | `{ boundingBox: BoundingBox; categories: Category[]; keypoints: Landmark[] }` — keypoints are normalized 2D points (`z` is `0`; `visibility`/`presence` kept when present) |
+| `DetectionResult` | frozen | `{ detections: Detection[] }` |
+| `Blendshape` | frozen | `{ categoryName: string; score: number; index: number }` |
+| `Face` | frozen | `{ landmarks: Landmark[]; blendshapes?: Blendshape[]; transformationMatrix?: number[] }` — 478 landmarks; 52 blendshapes; `transformationMatrix` is 16 numbers copied verbatim from MediaPipe `Matrix.data` (4×4 flattened in MediaPipe's own order; not transposed or reordered); both optionals are omitted when the corresponding output switch is `false` |
+| `FaceResult` | frozen | `{ faces: Face[] }` |
+| `ResultFor<K>` | frozen | `hand_landmarker`→`HandResult`, `gesture_recognizer`→`GestureResult`, `pose_landmarker`→`PoseResult`, `face_detector`→`DetectionResult`, `face_landmarker`→`FaceResult` |
 | `FrameSource` | frozen | `HTMLVideoElement \| HTMLCanvasElement \| OffscreenCanvas \| ImageBitmap \| HTMLImageElement \| ImageData \| VideoFrame` |
-| `CreateTaskOptions` | frozen | `{ numHands?; delegate?; minHandDetectionConfidence?; minHandPresenceConfidence?; minTrackingConfidence?; warmup?; cacheModelBytes? }` |
-| `Task<K>` | frozen | `{ readonly id: string; readonly kind: K; readonly delegate: Delegate; readonly numHands: number; readonly warmupMs: number; readonly closed: boolean }` |
+| `CreateTaskOptions` | frozen | `{ delegate?; warmup?; cacheModelBytes?; minTrackingConfidence?; numHands?; minHandDetectionConfidence?; minHandPresenceConfidence?; numPoses?; minPoseDetectionConfidence?; minPosePresenceConfidence?; numFaces?; minFaceDetectionConfidence?; minFacePresenceConfidence?; minFaceSuppressionThreshold?; outputFaceBlendshapes?; outputFacialTransformationMatrixes? }` — per-kind applicability is documented in `types.ts`; valid options a kind does not use are ignored, counts must be integers 1–8, thresholds 0–1 and booleans must be booleans (otherwise `MP_INVALID_ARGUMENT`) |
+| `Task<K>` | frozen | `{ readonly id: string; readonly kind: K; readonly delegate: Delegate; readonly numHands: number; readonly warmupMs: number; readonly closed: boolean }` — `numHands` is `0` for pose/face tasks, which do not track hands |
 | `DownloadProgress` | frozen | `{ name: ModelName; received: number; total: number }` |
 | `ModelStatus` | frozen | `{ name: ModelName; status: "cached" \| "downloaded"; source: "release" \| "official" \| null; path: string; size: number }` |
 | `ModelEntry` | frozen | `{ name: ModelName; file: string; sha256: string; expectedSize: number; cached: boolean; actualSize: number \| null; path: string; error: ErrorCode \| null }` |
@@ -131,12 +144,12 @@ values below.
 | `MP_MODEL_CORRUPT` | frozen | Rust | A locally cached file failed the size/SHA256 check — nothing is treated as cached. `ensureModel` removes it and re-downloads when downloads are allowed. |
 | `MP_MODEL_DOWNLOAD_FAILED` | frozen | Rust | Every download source failed, including downloaded bytes that failed SHA256 verification. |
 | `MP_DOWNLOAD_NOT_ALLOWED` | frozen | guest | The download was refused: add `mediapipe:allow-download` or pre-place the file. |
-| `MP_UNKNOWN_MODEL` | frozen | Rust | The model name is not in the manifest. |
+| `MP_UNKNOWN_MODEL` | frozen | Rust | The model name is not in the manifest (`hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector`, `face_landmarker`). |
 | `MP_TASK_NOT_FOUND` | frozen | guest | No task with that id exists. |
 | `MP_TASK_CLOSED` | frozen | guest | The task was closed. |
 | `MP_STREAM_NOT_RUNNING` | frozen | guest | The task is not in VIDEO mode. |
 | `MP_STREAM_RUNNING` | frozen | guest | The task already has a stream / is streaming. |
-| `MP_INVALID_ARGUMENT` | frozen | guest | An option is out of range (`numHands` 1–8, `delegate`, confidence values), a non-boolean flag (`warmup`, `cacheModelBytes`), invalid stream options, or an already-aborted `signal`. |
+| `MP_INVALID_ARGUMENT` | frozen | guest | An option is invalid: a count (`numHands` / `numPoses` / `numFaces`, integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean flag (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), invalid stream options, or an already-aborted `signal`. |
 | `MP_ENGINE_INIT_FAILED` | frozen | guest | MediaPipe refused to create the task (both GPU and CPU failed). |
 | `MP_PERMISSION_DENIED` | frozen | guest | Tauri's own permission check rejected the command. |
 | `MP_IO` | frozen | Rust | A filesystem error. |
@@ -195,8 +208,9 @@ them, and adding them later is allowed (they are not removals).
 
 | Not in 1.0 | Why |
 | --- | --- |
-| **Training / custom models** | The plugin ships two fixed, SHA256-pinned MediaPipe `.task` bundles (`hand_landmarker`, `gesture_recognizer`). Custom or fine-tuned models cannot be loaded: `createTask()` only accepts a `ModelName`, and every cached file is verified against the pinned digest of the manifest. Bundling your own `.task` file is explicitly *not* supported in 1.0: there is no API to register a custom model or a model path. |
-| **AI Edge LLM inference** | No LLM / prompt / text-generation surface exists. The plugin is hand-landmark and gesture recognition only. MediaPipe LLM Inference is not integrated and is not part of the 1.0 contract. |
+| **Training / custom models** | The plugin ships five fixed, SHA256-pinned MediaPipe model bundles (`hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector`, `face_landmarker`). Custom or fine-tuned models cannot be loaded: `createTask()` only accepts a `ModelName`, and every cached file is verified against the pinned digest of the manifest. Bundling your own `.task` file is explicitly *not* supported in 1.0: there is no API to register a custom model or a model path. |
+| **Pose segmentation masks** | `pose_landmarker` runs with `outputSegmentationMasks: false` and the result mapper copies only landmarks/world landmarks; MediaPipe masks are WASM-owned resources and are not exposed in this release. |
+| **AI Edge LLM inference** | No LLM / prompt / text-generation surface exists. The plugin covers hand, gesture, pose and face MediaPipe vision tasks only. MediaPipe LLM Inference is not integrated and is not part of the 1.0 contract. |
 | **Non-Tauri web builds** | The plugin needs the Tauri IPC bridge (`plugin:mediapipe\|…`) and the Rust half for the model cache. In a plain web build use the official `@mediapipe/tasks-vision` package directly. |
 | **Camera capture** | The plugin does **not** open a camera and does not own a video source. The caller supplies a `FrameSource` (`HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap`, `HTMLImageElement`). Getting frames from a webcam is the app's job, including the permission prompt. |
 | **Model removal across platforms / cache eviction policy** | `removeModel()` removes one cached file only. There is no cache-size limit, no LRU eviction and no "clear all" call in 1.0. |

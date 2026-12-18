@@ -4,29 +4,15 @@
  * path.
  */
 import { invoke } from "@tauri-apps/api/core";
-import {
-  GestureRecognizer,
-  HandLandmarker,
-  type GestureRecognizerOptions,
-  type HandLandmarkerOptions,
-} from "@mediapipe/tasks-vision";
 
+import { getAdapter, type AnyTask, type NormalizedTaskConfig } from "./adapters.js";
 import { PromiseCache } from "./cache.js";
 import { ErrorCodes, MediaPipeError, toMediaPipeError } from "./errors.js";
 import { createSerialQueue, nextTimestamp, rememberClosedId, type SerialQueue } from "./lifecycle.js";
-import { mapGestureResult, mapHandResult } from "./map.js";
-import {
-  MODEL_NAMES,
-  assertModelName,
-  checkUnitInterval,
-  normalizeCreateTaskOptions,
-  normalizeDelegate,
-  normalizeNumHands,
-} from "./validate.js";
+import { assertModelName, normalizeCreateTaskOptions } from "./validate.js";
 import { resolveFileset, type Fileset } from "./wasm.js";
 import type {
   CreateTaskOptions,
-  Delegate,
   FrameSource,
   InitInfo,
   ModelEntry,
@@ -36,7 +22,7 @@ import type {
   ResultFor,
 } from "./types.js";
 
-type AnyTask = HandLandmarker | GestureRecognizer;
+export type { AnyTask } from "./adapters.js";
 export type EntryMode = "IMAGE" | "VIDEO" | "CLOSED";
 
 export interface Entry {
@@ -45,8 +31,8 @@ export interface Entry {
   kind: ModelName;
   task: AnyTask;
   mode: EntryMode;
-  delegate: Delegate;
-  numHands: number;
+  /** Normalized task-level options (num*, thresholds, switches and the final delegate). */
+  config: NormalizedTaskConfig;
   closed: boolean;
   /** Last VIDEO-mode timestamp handed to MediaPipe; task-wide so restarts stay monotonic. */
   lastTs: number;
@@ -214,11 +200,8 @@ export async function createEntry<K extends ModelName>(
 ): Promise<{ id: string; entry: Entry; warmupMs: number }> {
   assertModelName(kind);
   const options = normalizeCreateTaskOptions(opts);
-  const numHands = normalizeNumHands(options.numHands, kind);
-  const requested = normalizeDelegate(options.delegate);
-  checkUnitInterval("minHandDetectionConfidence", options.minHandDetectionConfidence);
-  checkUnitInterval("minHandPresenceConfidence", options.minHandPresenceConfidence);
-  checkUnitInterval("minTrackingConfidence", options.minTrackingConfidence);
+  const adapter = getAdapter(kind);
+  let config = adapter.normalizeOptions(options);
   assertInitialized();
 
   let bytes: Uint8Array;
@@ -228,16 +211,15 @@ export async function createEntry<K extends ModelName>(
     throw toMediaPipeError(e);
   }
 
-  let delegate = requested;
   let task: AnyTask;
   try {
-    task = await build(kind, bytes, delegate, numHands, options);
+    task = await adapter.create(fileset!, adapter.createOptions(bytes, config));
   } catch (e) {
     const first = toMediaPipeError(e);
-    if (delegate === "GPU") {
-      delegate = "CPU";
+    if (config.delegate === "GPU") {
+      config = { ...config, delegate: "CPU" };
       try {
-        task = await build(kind, bytes, delegate, numHands, options);
+        task = await adapter.create(fileset!, adapter.createOptions(bytes, config));
       } catch (e2) {
         const second = toMediaPipeError(e2);
         throw new MediaPipeError(
@@ -255,9 +237,7 @@ export async function createEntry<K extends ModelName>(
   if (options.warmup !== false) {
     const t0 = performance.now();
     try {
-      const frame = warmupFrame();
-      if (kind === "hand_landmarker") (task as HandLandmarker).detect(frame);
-      else (task as GestureRecognizer).recognize(frame);
+      adapter.warmup(task, warmupFrame());
     } catch {
       /* warm-up is best effort */
     }
@@ -270,8 +250,7 @@ export async function createEntry<K extends ModelName>(
     kind,
     task,
     mode: "IMAGE",
-    delegate,
-    numHands,
+    config,
     closed: false,
     lastTs: 0,
     queue: createSerialQueue(),
@@ -286,48 +265,13 @@ function newTaskId(): string {
   return uuid ?? Math.random().toString(36).slice(2, 10);
 }
 
-async function build(
-  kind: ModelName,
-  bytes: Uint8Array,
-  delegate: Delegate,
-  numHands: number,
-  opts: CreateTaskOptions,
-): Promise<AnyTask> {
-  const baseOptions = { modelAssetBuffer: bytes, delegate };
-  const common = {
-    baseOptions,
-    runningMode: "IMAGE" as const,
-    numHands,
-    ...(opts.minHandDetectionConfidence !== undefined && {
-      minHandDetectionConfidence: opts.minHandDetectionConfidence,
-    }),
-    ...(opts.minHandPresenceConfidence !== undefined && {
-      minHandPresenceConfidence: opts.minHandPresenceConfidence,
-    }),
-    ...(opts.minTrackingConfidence !== undefined && {
-      minTrackingConfidence: opts.minTrackingConfidence,
-    }),
-  };
-  switch (kind) {
-    case "hand_landmarker":
-      return HandLandmarker.createFromOptions(fileset!, common as HandLandmarkerOptions);
-    case "gesture_recognizer":
-      return GestureRecognizer.createFromOptions(fileset!, common as GestureRecognizerOptions);
-    default:
-      throw new MediaPipeError(
-        ErrorCodes.UNKNOWN_MODEL,
-        `unknown model '${String(kind as unknown)}'; known: ${MODEL_NAMES.join(", ")}`,
-      );
-  }
-}
-
 async function setMode(entry: Entry, mode: "IMAGE" | "VIDEO"): Promise<void> {
   if (entry.closed) throw closedError();
   if (entry.mode === mode) return;
   await entry.queue.run(async () => {
     if (entry.closed) throw closedError();
     if (entry.mode === mode) return;
-    await entry.task.setOptions({ runningMode: mode } as HandLandmarkerOptions);
+    await getAdapter(entry.kind).setRunningMode(entry.task, mode);
     // closeEntry() may have run while setOptions() was in flight.
     if (entry.closed) throw closedError();
     entry.mode = mode;
@@ -335,10 +279,7 @@ async function setMode(entry: Entry, mode: "IMAGE" | "VIDEO"): Promise<void> {
 }
 
 function runDetect<K extends ModelName>(entry: Entry, frame: FrameSource): ResultFor<K> {
-  if (entry.kind === "hand_landmarker") {
-    return mapHandResult((entry.task as HandLandmarker).detect(frame)) as ResultFor<K>;
-  }
-  return mapGestureResult((entry.task as GestureRecognizer).recognize(frame)) as ResultFor<K>;
+  return getAdapter(entry.kind).detectImage(entry.task, frame) as ResultFor<K>;
 }
 
 /** Single frame, IMAGE mode. */
@@ -352,7 +293,7 @@ export async function detectOnce<K extends ModelName>(entry: Entry, frame: Frame
   return entry.queue.run(async () => {
     if (entry.closed) throw closedError();
     if (entry.mode !== "IMAGE") {
-      await entry.task.setOptions({ runningMode: "IMAGE" } as HandLandmarkerOptions);
+      await getAdapter(entry.kind).setRunningMode(entry.task, "IMAGE");
       if (entry.closed) throw closedError();
       entry.mode = "IMAGE";
     }
@@ -379,10 +320,7 @@ export function detectVideo<K extends ModelName>(
   }
   const ts = nextTimestamp(nowMs, entry.lastTs);
   entry.lastTs = ts;
-  if (entry.kind === "hand_landmarker") {
-    return mapHandResult((entry.task as HandLandmarker).detectForVideo(frame, ts)) as ResultFor<K>;
-  }
-  return mapGestureResult((entry.task as GestureRecognizer).recognizeForVideo(frame, ts)) as ResultFor<K>;
+  return getAdapter(entry.kind).detectVideo(entry.task, frame, ts) as ResultFor<K>;
 }
 
 export async function prepareStream(entry: Entry): Promise<void> {

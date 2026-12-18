@@ -172,7 +172,8 @@ export async function removeModel(name: ModelName): Promise<RemoveModelResult> {
 }
 
 /**
- * Creates a hand-landmarker or gesture-recognizer task. The model must already
+ * Creates a task for any manifest model (`hand_landmarker`, `gesture_recognizer`,
+ * `pose_landmarker`, `face_detector`, `face_landmarker`). The model must already
  * be cached (`ensureModel`). Falls back from GPU to CPU delegate automatically.
  */
 export async function createTask<K extends ModelName>(kind: K, opts: CreateTaskOptions = {}): Promise<Task<K>> {
@@ -181,8 +182,8 @@ export async function createTask<K extends ModelName>(kind: K, opts: CreateTaskO
     return Object.freeze({
       id,
       kind,
-      delegate: entry.delegate,
-      numHands: entry.numHands,
+      delegate: entry.config.delegate,
+      numHands: entry.config.numHands,
       warmupMs,
       get closed() {
         return entry.closed;

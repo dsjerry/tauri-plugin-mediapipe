@@ -3,7 +3,7 @@
 [![Status: release candidate](https://img.shields.io/badge/status-release--candidate-orange)](./docs/releasing.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-**MediaPipe hand landmarks & gesture recognition for [Tauri v2](https://v2.tauri.app) — with the WASM wiring, model distribution and task lifecycle done for you.**
+**MediaPipe vision tasks for [Tauri v2](https://v2.tauri.app) — hand landmarks, gesture recognition, pose landmarks and face detection/landmarks, with the WASM wiring, model distribution and task lifecycle done for you.**
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
@@ -14,7 +14,7 @@
 Running [MediaPipe](https://ai.google.dev/edge/mediapipe) inside a Tauri app today means solving the same problems every time:
 
 1. The WASM runtime, `.task` model files, asset paths and bundling rules inside the WebView are all manual work.
-2. Model files are ~7.5–8 MiB each (`hand_landmarker.task` 7,819,105 B, `gesture_recognizer.task` 8,373,440 B). Committing them bloats the repo; pulling them from a CDN breaks offline use.
+2. Model files range from 229,746 B (`blaze_face_short_range.tflite`) to 8,373,440 B (`gesture_recognizer.task`). Committing them bloats the repo; pulling them from a CDN breaks offline use.
 3. `getUserMedia` is unreliable in WKWebView on macOS, so "just open the camera in JS" is not a plan.
 4. Everyone re-implements the same init / task lifecycle / result parsing glue.
 
@@ -24,9 +24,9 @@ This plugin packages that glue so the app side stays a few lines of TypeScript.
 
 | In v1 | Not in v1 |
 |---|---|
-| `hand_landmarker`, `gesture_recognizer` | Training or custom model conversion |
-| Static image and video-stream modes | AI Edge LLM inference |
-| Model download + SHA256 verification + local-first cache; inspect/remove cached models | A non-Tauri web build (use official `@mediapipe/tasks-vision`) |
+| `hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector`, `face_landmarker` | Training or custom model conversion |
+| Static image and video-stream modes | Pose segmentation masks (not exposed) |
+| Model download + SHA256 verification + local-first cache; inspect/remove cached models | AI Edge LLM inference; a non-Tauri web build (use official `@mediapipe/tasks-vision`) |
 | macOS / Windows / Linux | Camera capture — see [Camera](#camera) |
 
 ## API
@@ -79,12 +79,17 @@ Downloaded bytes are verified against the pinned SHA256 before anything is writt
 
 Verification results are cached **per process**: a file whose on-disk state is unchanged (size, modification time, inode/change time) is hashed at most once per run, so repeated `ensureModel` / `createTask` calls do not re-hash 8 MB. The cache is not persisted, so a cold start re-verifies each cached model once (~4 ms per 8 MB model) — the digest is still checked on every process launch.
 
-| Model | Size | SHA256 |
-|---|---|---|
-| `hand_landmarker` | 7,819,105 B (≈ 7.5 MiB) | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
-| `gesture_recognizer` | 8,373,440 B (≈ 8.0 MiB) | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
+| Model | File | Size | SHA256 | Official URL |
+|---|---|---|---|---|
+| `hand_landmarker` | `hand_landmarker.task` | 7,819,105 B (≈ 7.5 MiB) | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` | `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task` |
+| `gesture_recognizer` | `gesture_recognizer.task` | 8,373,440 B (≈ 8.0 MiB) | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` | `https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task` |
+| `pose_landmarker` | `pose_landmarker_lite.task` | 5,777,746 B (≈ 5.5 MiB) | `59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a` | `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task` |
+| `face_detector` | `blaze_face_short_range.tflite` | 229,746 B (≈ 224 KiB) | `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f` | `https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite` |
+| `face_landmarker` | `face_landmarker.task` | 3,758,596 B (≈ 3.6 MiB) | `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff` | `https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task` |
 
-To ship a fully offline app, pre-place the files in the cache directory (`modelsDir` returned by `init()`, i.e. `<app_data_dir>/mediapipe/models`, keeping the file names above) — see [Privacy & offline](#privacy--offline).
+Official bucket URLs are version-pinned (`/float16/1/`, including `gesture_recognizer`, which used `/latest/` in older manifests). The models above are the official default builds (float16; pose is the lite variant).
+
+To ship a fully offline app, pre-place the files in the cache directory (`modelsDir` returned by `init()`, i.e. `<app_data_dir>/mediapipe/models`, keeping the manifest file names above) — see [Privacy & offline](#privacy--offline).
 
 ### 1. Register the plugin (Rust)
 
@@ -175,7 +180,7 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // e.g
 
 Several tasks (hand + gesture, or two of the same kind) can live at once; `dispose()` closes all of them and resets the engine state (a later `init()` starts fresh). `initInfo()` returns the last successful `init()` payload and `isInitialized()` reports whether `init()` has succeeded.
 
-`numHands` must be an integer from 1 to 8; `warmup` and `cacheModelBytes` must be booleans — invalid options reject with `MP_INVALID_ARGUMENT`.
+`numHands` must be an integer from 1 to 8; `warmup` and `cacheModelBytes` must be booleans — invalid options reject with `MP_INVALID_ARGUMENT`. Options apply per task kind: valid options a kind does not use are ignored. `numHands`/`numPoses`/`numFaces` are integers 1–8, confidence thresholds are numbers 0–1, and all boolean switches must be booleans — anything else rejects with `MP_INVALID_ARGUMENT`.
 
 ### 5. Model cache — inspect, force-download, remove
 
@@ -198,6 +203,72 @@ await downloadModel("hand_landmarker", {
 
 `ensureModel` self-heals a corrupt cache: when downloads are allowed it removes the bad file and fetches it again instead of failing. `listModels().error` distinguishes `MP_MODEL_MISSING` from `MP_MODEL_CORRUPT`.
 
+### 6. Pose landmarks — 33 points per pose
+
+```ts
+import { ensureModel, createTask, processFrame } from "tauri-plugin-mediapipe";
+
+await ensureModel("pose_landmarker");
+const pose = await createTask("pose_landmarker", {
+  numPoses: 1,                       // 1–8, default 1
+  minPoseDetectionConfidence: 0.5,   // optional 0–1 thresholds
+  minPosePresenceConfidence: 0.5,
+  minTrackingConfidence: 0.5,
+});
+
+const poseResult = await processFrame(pose, bitmap);
+for (const p of poseResult.poses) {
+  console.log(p.landmarks.length);          // 33 normalized {x, y, z, visibility?, presence?}
+  console.log(p.landmarks[0]?.visibility);  // kept when MediaPipe provides it
+  console.log(p.worldLandmarks.length);     // 33 world landmarks
+}
+```
+
+The official `pose_landmarker_lite` model is used. Pose segmentation masks are not exposed in this release (`outputSegmentationMasks` is fixed to `false`).
+
+### 7. Face detector — bounding boxes + keypoints
+
+```ts
+import { ensureModel, createTask, processFrame } from "tauri-plugin-mediapipe";
+
+await ensureModel("face_detector");
+const detector = await createTask("face_detector", {
+  minFaceDetectionConfidence: 0.5,   // mapped to MediaPipe minDetectionConfidence
+  minFaceSuppressionThreshold: 0.3,  // mapped to MediaPipe minSuppressionThreshold
+});
+
+const detectionResult = await processFrame(detector, bitmap);
+for (const detection of detectionResult.detections) {
+  console.log(detection.boundingBox);          // { originX, originY, width, height, angle? }
+  console.log(detection.categories[0]);        // { index, categoryName, displayName?, score }
+  console.log(detection.keypoints);            // normalized keypoints ({x, y, z: 0})
+}
+```
+
+### 8. Face landmarker — 478 landmarks, blendshapes, transformation matrix
+
+```ts
+import { ensureModel, createTask, processFrame } from "tauri-plugin-mediapipe";
+
+await ensureModel("face_landmarker");
+const face = await createTask("face_landmarker", {
+  numFaces: 1,                                // 1–8, default 1
+  minFaceDetectionConfidence: 0.5,
+  minFacePresenceConfidence: 0.5,
+  minTrackingConfidence: 0.5,
+  outputFaceBlendshapes: true,                // default true; false omits Face.blendshapes
+  outputFacialTransformationMatrixes: true,   // default true; false omits Face.transformationMatrix
+});
+
+const faceResult = await processFrame(face, bitmap);
+const first = faceResult.faces[0];
+console.log(first?.landmarks.length);         // 478 normalized landmarks
+console.log(first?.blendshapes);              // 52 blendshapes, or undefined when disabled
+console.log(first?.transformationMatrix);     // 16 numbers from MediaPipe Matrix.data (not transposed), or undefined
+```
+
+All five models work with the same `processFrame` / `startStream` lifecycle, GPU→CPU fallback, warm-up, model-byte cache and option validation described above.
+
 ### Errors
 
 Every rejection carries a stable code with the `MP_` prefix, so you can branch on it without parsing messages:
@@ -211,11 +282,11 @@ Every rejection carries a stable code with the `MP_` prefix, so you can branch o
 | `MP_DOWNLOAD_NOT_ALLOWED` | Model not cached and the `allow-download` permission is missing |
 | `MP_MODEL_DOWNLOAD_FAILED` | Every source failed (repo release, then official bucket), including downloaded bytes that failed SHA256 verification |
 | `MP_MODEL_CORRUPT` | A locally cached file failed the size/SHA256 check — `ensureModel` self-heals by re-downloading when allowed, or remove the file yourself |
-| `MP_UNKNOWN_MODEL` | Not one of `hand_landmarker` / `gesture_recognizer` |
+| `MP_UNKNOWN_MODEL` | Not one of `hand_landmarker` / `gesture_recognizer` / `pose_landmarker` / `face_detector` / `face_landmarker` |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
 | `MP_STREAM_RUNNING` | `processFrame` while that task is streaming, or a second stream for the same task |
 | `MP_STREAM_NOT_RUNNING` | Internal VIDEO-mode mismatch (not a stream pause) |
-| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` (1–8), `delegate`, a confidence threshold, non-boolean `warmup`/`cacheModelBytes`, invalid stream options, or an already-aborted `signal` |
+| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` / `numPoses` / `numFaces` (integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean flag (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), invalid stream options, or an already-aborted `signal` |
 | `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed to start |
 | `MP_IO` / `MP_UNKNOWN` | Filesystem failure / anything not normalized above |
 
@@ -263,7 +334,7 @@ On the JS side, turn each frame into an `ImageBitmap` and call `processFrame`, o
 
 - Inference runs **entirely on-device**. No frame ever leaves the machine.
 - The only network access is the optional model download, guarded by `allow-download`. Remove that permission and the app is fully offline.
-- To ship a fully offline app: ship the two `.task` files with your app and copy them into the directory `init()` reports as `modelsDir` (`<app_data_dir>/mediapipe/models`), keeping the manifest file names (`hand_landmarker.task`, `gesture_recognizer.task`). The local lookup verifies them against the pinned SHA256 and uses them without any network access; `ensureModel` has no path argument, so there is nothing else to point at. Custom `.task` files are not supported in 1.0.
+- To ship a fully offline app: ship the model files with your app and copy them into the directory `init()` reports as `modelsDir` (`<app_data_dir>/mediapipe/models`), keeping the manifest file names (`hand_landmarker.task`, `gesture_recognizer.task`, `pose_landmarker_lite.task`, `blaze_face_short_range.tflite`, `face_landmarker.task`). The local lookup verifies them against the pinned SHA256 and uses them without any network access; `ensureModel` has no path argument, so there is nothing else to point at. Custom `.task` files are not supported in 1.0.
 - `removeModel()` deletes only the cached model file; it never touches frames or logs.
 
 ## Prerequisites

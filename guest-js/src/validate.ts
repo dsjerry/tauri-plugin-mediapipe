@@ -2,8 +2,34 @@
 import { ErrorCodes, MediaPipeError } from "./errors.js";
 import type { CreateTaskOptions, Delegate, ModelName, StartStreamOptions } from "./types.js";
 
-export const MODEL_NAMES: readonly ModelName[] = ["hand_landmarker", "gesture_recognizer"];
+export const MODEL_NAMES: readonly ModelName[] = [
+  "hand_landmarker",
+  "gesture_recognizer",
+  "pose_landmarker",
+  "face_detector",
+  "face_landmarker",
+];
 export const MAX_NUM_HANDS = 8;
+export const MAX_NUM_POSES = 8;
+export const MAX_NUM_FACES = 8;
+
+const BOOLEAN_OPTIONS = [
+  "warmup",
+  "cacheModelBytes",
+  "outputFaceBlendshapes",
+  "outputFacialTransformationMatrixes",
+] as const;
+
+const THRESHOLD_OPTIONS = [
+  "minHandDetectionConfidence",
+  "minHandPresenceConfidence",
+  "minPoseDetectionConfidence",
+  "minPosePresenceConfidence",
+  "minFaceDetectionConfidence",
+  "minFacePresenceConfidence",
+  "minFaceSuppressionThreshold",
+  "minTrackingConfidence",
+] as const;
 
 export function invalidArgument(name: string, message: string): MediaPipeError {
   return new MediaPipeError(ErrorCodes.INVALID_ARGUMENT, `${name} ${message}`);
@@ -26,12 +52,39 @@ export function checkUnitInterval(name: string, value: unknown): void {
   }
 }
 
-export function normalizeNumHands(value: unknown, kind: ModelName): number {
-  if (value === undefined) return kind === "gesture_recognizer" ? 1 : 2;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > MAX_NUM_HANDS) {
-    throw invalidArgument("numHands", `must be an integer between 1 and ${MAX_NUM_HANDS}`);
+export function checkBoolean(name: string, value: unknown): void {
+  if (value === undefined) return;
+  if (typeof value !== "boolean") {
+    throw invalidArgument(name, "must be a boolean");
+  }
+}
+
+/** Validates an optional boolean and fills in the default when omitted. */
+export function normalizeBoolean(name: string, value: unknown, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== "boolean") {
+    throw invalidArgument(name, "must be a boolean");
   }
   return value;
+}
+
+/** Validates an integer count in [1, max] and fills in the default when omitted. */
+export function normalizeCount(
+  name: string,
+  value: unknown,
+  fallback: number,
+  max: number,
+): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) {
+    throw invalidArgument(name, `must be an integer between 1 and ${max}`);
+  }
+  return value;
+}
+
+export function normalizeNumHands(value: unknown, kind: ModelName): number {
+  const fallback = kind === "gesture_recognizer" ? 1 : 2;
+  return normalizeCount("numHands", value, fallback, MAX_NUM_HANDS);
 }
 
 export function normalizeDelegate(value: unknown): Delegate {
@@ -47,12 +100,12 @@ export function normalizeCreateTaskOptions(value: unknown): CreateTaskOptions {
     throw new MediaPipeError(ErrorCodes.INVALID_ARGUMENT, "task options must be an object");
   }
   const opts = value as Record<string, unknown>;
-  if (opts.warmup !== undefined && typeof opts.warmup !== "boolean") {
-    throw invalidArgument("warmup", "must be a boolean");
-  }
-  if (opts.cacheModelBytes !== undefined && typeof opts.cacheModelBytes !== "boolean") {
-    throw invalidArgument("cacheModelBytes", "must be a boolean");
-  }
+  for (const name of BOOLEAN_OPTIONS) checkBoolean(name, opts[name]);
+  for (const name of THRESHOLD_OPTIONS) checkUnitInterval(name, opts[name]);
+  normalizeCount("numHands", opts.numHands, 1, MAX_NUM_HANDS);
+  normalizeCount("numPoses", opts.numPoses, 1, MAX_NUM_POSES);
+  normalizeCount("numFaces", opts.numFaces, 1, MAX_NUM_FACES);
+  normalizeDelegate(opts.delegate);
   return value as CreateTaskOptions;
 }
 

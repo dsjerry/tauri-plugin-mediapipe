@@ -3,7 +3,7 @@
 [![Status: release candidate](https://img.shields.io/badge/status-release--candidate-orange)](./docs/releasing.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-**给 [Tauri v2](https://v2.tauri.app) 用的 MediaPipe 手部关键点 & 手势识别插件 —— WASM 接线、模型分发、任务生命周期全都替你做好。**
+**给 [Tauri v2](https://v2.tauri.app) 用的 MediaPipe 视觉任务插件 —— 手部关键点、手势识别、姿态关键点与人脸检测/关键点，WASM 接线、模型分发、任务生命周期全都替你做好。**
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
@@ -14,7 +14,7 @@
 今天在 Tauri 应用里用 [MediaPipe](https://ai.google.dev/edge/mediapipe)，每个人都得重新解决同一批问题：
 
 1. WebView 里的 WASM 运行时、`.task` 模型文件、资源路径、打包规则，全靠手工配置。
-2. 模型单个约 7.5–8 MiB（7,819,105 B / 8,373,440 B）。提交进仓库会把它撑大；从 CDN 拉又违背离线原则。
+2. 模型从 229,746 B（`blaze_face_short_range.tflite`）到 8,373,440 B（`gesture_recognizer.task`）不等。提交进仓库会把它撑大；从 CDN 拉又违背离线原则。
 3. macOS 的 WKWebView 里 `getUserMedia` 不稳定，"在 JS 里直接开摄像头"不是一条能走的路。
 4. 初始化 / 任务生命周期 / 结果解析这些胶水代码人人重写一遍。
 
@@ -24,9 +24,9 @@
 
 | v1 做 | v1 不做 |
 |---|---|
-| `hand_landmarker`、`gesture_recognizer` | 训练、自定义模型转换 |
-| 静态图 + 视频流两种模式 | AI Edge LLM 推理 |
-| 模型下载 + SHA256 校验 + 本地优先缓存；查看 / 删除缓存 | 非 Tauri 的 Web 版本（请直接用官方 `@mediapipe/tasks-vision`） |
+| `hand_landmarker`、`gesture_recognizer`、`pose_landmarker`、`face_detector`、`face_landmarker` | 训练、自定义模型转换 |
+| 静态图 + 视频流两种模式 | 姿态分割 mask（本次不暴露） |
+| 模型下载 + SHA256 校验 + 本地优先缓存；查看 / 删除缓存 | AI Edge LLM 推理；非 Tauri 的 Web 版本（请直接用官方 `@mediapipe/tasks-vision`） |
 | macOS / Windows / Linux | 摄像头采集 —— 见[摄像头](#摄像头) |
 
 ## API
@@ -72,10 +72,15 @@ export default defineConfig({ optimizeDeps: { exclude: ["tauri-plugin-mediapipe"
 
 校验结果按**进程内缓存**：只要文件状态未变（大小、修改时间、inode / 变更时间），每次运行最多只会哈希一次，因此重复调用 `ensureModel` / `createTask` 不会反复哈希 8 MB。该缓存不落盘，因此冷启动时每个已缓存模型仍会校验一次（每个 8 MB 模型约 4 ms）—— 摘要校验在每次进程启动时依旧会执行。
 
-| 模型 | 大小 | SHA256 |
-|---|---|---|
-| `hand_landmarker` | 7,819,105 B（≈ 7.5 MiB） | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
-| `gesture_recognizer` | 8,373,440 B（≈ 8.0 MiB） | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
+| 模型 | 文件 | 大小 | SHA256 | 官方 URL |
+|---|---|---|---|---|
+| `hand_landmarker` | `hand_landmarker.task` | 7,819,105 B（≈ 7.5 MiB） | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` | `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task` |
+| `gesture_recognizer` | `gesture_recognizer.task` | 8,373,440 B（≈ 8.0 MiB） | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` | `https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task` |
+| `pose_landmarker` | `pose_landmarker_lite.task` | 5,777,746 B（≈ 5.5 MiB） | `59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a` | `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task` |
+| `face_detector` | `blaze_face_short_range.tflite` | 229,746 B（≈ 224 KiB） | `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f` | `https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite` |
+| `face_landmarker` | `face_landmarker.task` | 3,758,596 B（≈ 3.6 MiB） | `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff` | `https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task` |
+
+官方桶 URL 均锁定版本号（`/float16/1/`，`gesture_recognizer` 旧清单用的是 `/latest/`）。以上均为官方默认模型（float16；pose 为 lite 版）。
 
 想做完全离线的应用，把文件预先放进缓存目录（即 `init()` 返回的 `modelsDir`，`<app_data_dir>/mediapipe/models`，文件名与上表一致）—— 见[隐私与离线](#隐私与离线)。
 
@@ -168,7 +173,7 @@ console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // 例
 
 多个任务（手部 + 手势，或同种多个）可以同时存在；`dispose()` 会关闭全部任务并重置引擎状态（之后再调用 `init()` 可重新开始）。`initInfo()` 返回上一次成功 `init()` 的载荷，`isInitialized()` 返回当前是否已初始化。
 
-`numHands` 必须是 1–8 的整数；`warmup`、`cacheModelBytes` 必须是 boolean —— 非法选项会以 `MP_INVALID_ARGUMENT` 拒绝。
+`numHands` 必须是 1–8 的整数；`warmup`、`cacheModelBytes` 必须是 boolean —— 非法选项会以 `MP_INVALID_ARGUMENT` 拒绝。选项按任务类型生效：对某类任务有效但无关的选项会被忽略。`numHands` / `numPoses` / `numFaces` 为 1–8 的整数，置信度阈值为 0–1 的数值，所有布尔开关必须为 boolean —— 否则均以 `MP_INVALID_ARGUMENT` 拒绝。
 
 ### 5. 模型缓存 —— 查看、强制下载、删除
 
@@ -191,6 +196,72 @@ await downloadModel("hand_landmarker", {
 
 `ensureModel` 会自动修复损坏的缓存：允许下载时会先删掉坏文件再重新拉取，而不是直接失败。`listModels().error` 可以区分 `MP_MODEL_MISSING` 与 `MP_MODEL_CORRUPT`。
 
+### 6. 姿态关键点 —— 每个姿态 33 个点
+
+```ts
+import { ensureModel, createTask, processFrame } from "tauri-plugin-mediapipe";
+
+await ensureModel("pose_landmarker");
+const pose = await createTask("pose_landmarker", {
+  numPoses: 1,                       // 1–8，默认 1
+  minPoseDetectionConfidence: 0.5,   // 可选，0–1 阈值
+  minPosePresenceConfidence: 0.5,
+  minTrackingConfidence: 0.5,
+});
+
+const poseResult = await processFrame(pose, bitmap);
+for (const p of poseResult.poses) {
+  console.log(p.landmarks.length);          // 33 个归一化 {x, y, z, visibility?, presence?}
+  console.log(p.landmarks[0]?.visibility);  // MediaPipe 提供时保留
+  console.log(p.worldLandmarks.length);     // 33 个世界坐标关键点
+}
+```
+
+使用官方 `pose_landmarker_lite` 模型；本次不暴露姿态分割 mask（`outputSegmentationMasks` 固定为 `false`）。
+
+### 7. 人脸检测 —— 检测框 + 关键点
+
+```ts
+import { ensureModel, createTask, processFrame } from "tauri-plugin-mediapipe";
+
+await ensureModel("face_detector");
+const detector = await createTask("face_detector", {
+  minFaceDetectionConfidence: 0.5,   // 映射到 MediaPipe minDetectionConfidence
+  minFaceSuppressionThreshold: 0.3,  // 映射到 MediaPipe minSuppressionThreshold
+});
+
+const detectionResult = await processFrame(detector, bitmap);
+for (const detection of detectionResult.detections) {
+  console.log(detection.boundingBox);          // { originX, originY, width, height, angle? }
+  console.log(detection.categories[0]);        // { index, categoryName, displayName?, score }
+  console.log(detection.keypoints);            // 归一化关键点（{x, y, z: 0}）
+}
+```
+
+### 8. 人脸关键点 —— 478 个关键点、blendshapes 与变换矩阵
+
+```ts
+import { ensureModel, createTask, processFrame } from "tauri-plugin-mediapipe";
+
+await ensureModel("face_landmarker");
+const face = await createTask("face_landmarker", {
+  numFaces: 1,                                // 1–8，默认 1
+  minFaceDetectionConfidence: 0.5,
+  minFacePresenceConfidence: 0.5,
+  minTrackingConfidence: 0.5,
+  outputFaceBlendshapes: true,                // 默认 true；false 则不返回 Face.blendshapes
+  outputFacialTransformationMatrixes: true,   // 默认 true；false 则不返回 Face.transformationMatrix
+});
+
+const faceResult = await processFrame(face, bitmap);
+const first = faceResult.faces[0];
+console.log(first?.landmarks.length);         // 478 个归一化关键点
+console.log(first?.blendshapes);              // 52 个 blendshape；关闭时为 undefined
+console.log(first?.transformationMatrix);     // 16 个数，来自 MediaPipe Matrix.data（不转置）；关闭时为 undefined
+```
+
+五个模型共用同一套 `processFrame` / `startStream` 生命周期、GPU→CPU 自动回退、预热、模型字节缓存与选项校验。
+
 ### 错误码
 
 每个失败都带一个固定的 `MP_` 前缀错误码，可以直接按码分支，不用解析报错文本：
@@ -204,11 +275,11 @@ await downloadModel("hand_landmarker", {
 | `MP_DOWNLOAD_NOT_ALLOWED` | 本地没有模型，且缺少 `allow-download` 权限 |
 | `MP_MODEL_DOWNLOAD_FAILED` | 所有来源都失败（仓库 release、官方桶），包括下载内容未通过 SHA256 校验 |
 | `MP_MODEL_CORRUPT` | 本地已缓存文件大小或 SHA256 校验失败 —— 允许下载时 `ensureModel` 会自愈重下，或手动删除 |
-| `MP_UNKNOWN_MODEL` | 不是 `hand_landmarker` / `gesture_recognizer` 之一 |
+| `MP_UNKNOWN_MODEL` | 不是 `hand_landmarker` / `gesture_recognizer` / `pose_landmarker` / `face_detector` / `face_landmarker` 之一 |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | id 不存在 / 任务已关闭 |
 | `MP_STREAM_RUNNING` | 任务正在流式处理时调用 `processFrame`，或同一任务重复开流 |
 | `MP_STREAM_NOT_RUNNING` | 内部 VIDEO 模式不匹配（不是“流已暂停”） |
-| `MP_INVALID_ARGUMENT` | 选项非法：`numHands`（1–8）、`delegate`、置信度阈值、非 boolean 的 `warmup`/`cacheModelBytes`、非法流选项，或启动前已 abort 的 `signal` |
+| `MP_INVALID_ARGUMENT` | 选项非法：`numHands` / `numPoses` / `numFaces`（1–8 的整数）、`delegate`、任意置信度阈值（0–1）、非 boolean 开关（`warmup`、`cacheModelBytes`、`outputFaceBlendshapes`、`outputFacialTransformationMatrixes`）、非法流选项，或启动前已 abort 的 `signal` |
 | `MP_ENGINE_INIT_FAILED` | GPU 和 CPU 两种 delegate 都启动失败 |
 | `MP_IO` / `MP_UNKNOWN` | 文件系统错误 / 上面没归一化的其他错误 |
 
@@ -256,7 +327,7 @@ JS 侧把每一帧转成 `ImageBitmap` 调 `processFrame`，或者把帧画进 `
 
 - 推理**全部在本地**完成，任何一帧都不会离开这台机器。
 - 唯一的联网行为是可选的模型下载，由 `allow-download` 控制。去掉这条权限，应用就是完全离线的。
-- 想发布完全离线的应用：把两个 `.task` 文件随应用分发，并复制进 `init()` 报告的 `modelsDir`（`<app_data_dir>/mediapipe/models`），文件名与 manifest 一致（`hand_landmarker.task`、`gesture_recognizer.task`）。本地查找会用固定 SHA256 校验后直接使用，不触网；`ensureModel` 没有路径参数，所以没有别的“指向”方式。1.0 不支持自定义 `.task`。
+- 想发布完全离线的应用：把模型文件随应用分发，并复制进 `init()` 报告的 `modelsDir`（`<app_data_dir>/mediapipe/models`），文件名与 manifest 一致（`hand_landmarker.task`、`gesture_recognizer.task`、`pose_landmarker_lite.task`、`blaze_face_short_range.tflite`、`face_landmarker.task`）。本地查找会用固定 SHA256 校验后直接使用，不触网；`ensureModel` 没有路径参数，所以没有别的“指向”方式。1.0 不支持自定义 `.task`。
 - `removeModel()` 只删除缓存模型文件，不碰帧数据或日志。
 
 ## 前置条件
