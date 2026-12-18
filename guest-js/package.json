@@ -15,6 +15,7 @@
     "dist",
     "README.md",
     "docs/README.zh-CN.md",
+    "THIRD_PARTY_NOTICES.md",
     "LICENSE"
   ],
   "sideEffects": false,
@@ -49,6 +50,10 @@
     "webassembly"
   ],
   "license": "MIT",
+  "homepage": "https://github.com/dsjerry/tauri-plugin-mediapipe#readme",
+  "bugs": {
+    "url": "https://github.com/dsjerry/tauri-plugin-mediapipe/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/dsjerry/tauri-plugin-mediapipe.git"

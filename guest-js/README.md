@@ -2,20 +2,22 @@
 
 **MediaPipe hand landmarks & gesture recognition for [Tauri v2](https://v2.tauri.app) — WASM wiring, model distribution and task lifecycle already done.**
 
-[English](https://www.npmjs.com/package/tauri-plugin-mediapipe) | [简体中文](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
+[English](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) | [简体中文](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 
-> **Status: release candidate (`1.0.0-rc.1`, published under the npm `next` dist-tag).** Verified end to end on macOS (Apple Silicon, WKWebView): 21 landmarks per hand, 17–20 ms per static frame, ~65 fps on a video stream. **Windows is verified** by the CI acceptance probe on `windows-latest` (WebView2, CPU delegate). **Linux is not verified yet** — WebKitGTK has no WebGL context in a headless CI runner, so inference cannot start.
+> **Status: release candidate (`1.0.0-rc.1`, published under the npm `next` dist-tag).** These docs describe `main` at **`1.0.0-rc.1`**. npm's `latest` dist-tag still points at **`0.1.0-alpha.3`**, which **lacks the model-management APIs** (`listModels`, `removeModel`, `downloadModel` and the self-healing `ensureModel`) — install `@next` for the API documented here. Verified end to end on macOS (Apple Silicon, WKWebView, GPU delegate): 21 landmarks per hand; sample measurements (conditions in [docs/e2e-probe.md](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/e2e-probe.md)) — ~11 ms median per 640×480 static frame, ~55 fps stream. **Windows is verified** by the CI acceptance probe on `windows-latest` (WebView2, CPU delegate, ~74 ms per frame / ~14 fps on a shared runner). **Linux is not verified yet** — WebKitGTK has no WebGL context in a headless CI runner, so inference cannot start.
 
 This npm package is the **JavaScript half** of the plugin. Tauri v2 plugins always ship as a pair, so you also need the Rust crate of the same name:
 
 ```bash
 cargo add tauri-plugin-mediapipe
-npm  install tauri-plugin-mediapipe@alpha
+npm  install tauri-plugin-mediapipe@next   # 1.0.0-rc.1 RC — the API documented here
 
-# the 1.0.0-rc.1 release candidate (published under the `next` dist-tag):
-cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1
-npm  install tauri-plugin-mediapipe@next
+# `@alpha` currently resolves to 0.1.0-alpha.3, which lacks listModels/removeModel/downloadModel:
+# cargo add tauri-plugin-mediapipe --version 0.1.0-alpha.3
+# npm  install tauri-plugin-mediapipe@alpha
 ```
+
+The Rust crate and the npm package must come from the same version. There is no working `npm install git+…` path for tracking `main`: the repository root has no `package.json` and `guest-js/dist` is gitignored — build the tarball locally (`cd guest-js && npm ci && npm run build && npm pack`) instead.
 
 | Half | Owns |
 |---|---|
@@ -59,17 +61,19 @@ fn main() {
 }
 ```
 
-`mediapipe:default` covers everything that stays on disk (init, cached-model lookup, reading models). `mediapipe:allow-download` is the **only** permission that lets the plugin touch the network — drop it and the app is fully offline. Inference and streams need no permission.
+`mediapipe:default` covers everything that stays on disk (init, local cached-model lookup, reading, **list/remove** of cached models). `mediapipe:allow-download` is the **only** permission that lets the plugin touch the network — drop it and the app is fully offline. Inference and streams need no permission.
 
 ### 4. Models
 
-`.task` files are not bundled (4–9 MB each). `ensureModel()` resolves them in order:
+`.task` files are not bundled (7,819,105 B ≈ 7.5 MiB for `hand_landmarker`, 8,373,440 B ≈ 8.0 MiB for `gesture_recognizer`). `ensureModel()` resolves them in order:
 
 1. **Local copy** in the app data dir → used as-is, works offline.
 2. **This repo's GitHub Releases** — only with `allow-download`.
 3. **Official MediaPipe bucket** — fallback.
 
-Every file is SHA256-verified before being written; a mismatch fails with `MP_MODEL_CORRUPT` and caches nothing. Full model table: [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#models--where-they-come-from).
+Downloaded bytes are SHA256-verified before being written: a source whose bytes do not match is skipped and the next source is tried; if every source fails the call rejects with `MP_MODEL_DOWNLOAD_FAILED`. A **locally cached** file that fails size/SHA256 verification yields `MP_MODEL_CORRUPT` (`ensureModel` removes it and re-downloads when downloads are allowed). Full model table: [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#models--where-they-come-from).
+
+To ship offline, copy the two `.task` files into the `modelsDir` returned by `init()` (`<app_data_dir>/mediapipe/models`, file names as in the manifest); `ensureModel` has no path argument. Custom `.task` files are not supported in 1.0.
 
 ## Quick start
 
@@ -104,12 +108,14 @@ const video = document.querySelector("video") as HTMLVideoElement; // fed by you
 
 await startStream(task, video, (result) => {
   drawSkeleton(result.hands[0]?.landmarks ?? []);  // once per processed frame
+}, {
+  onError: (e) => console.error("stream failed", e), // called when a frame throws; the stream stops afterwards
 });
 
 stopStream(task);                                  // false if nothing was running
 ```
 
-Only the latest frame is processed on each animation tick — nothing is queued, so a slow consumer never accumulates latency. Pass a `<canvas>` or `ImageBitmap` instead of a `<video>` for non-camera sources.
+Only the latest frame is processed on each animation tick — nothing is queued, so a slow consumer never accumulates latency. `FrameSource` is `HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | HTMLImageElement`. While a task is streaming, `processFrame(task, …)` and a second `startStream(task, …)` on the same task reject with `MP_STREAM_RUNNING`.
 
 ### Gestures → "Open_Palm", "Victory", "Thumb_Up", …
 
@@ -153,13 +159,15 @@ await downloadModel("hand_landmarker", {
 | `listModels()` | Manifest + cache status for every known model (disk only) |
 | `removeModel(name)` | Delete a cached model file (disk only) |
 | `createTask(kind, options?)` | Create a `hand_landmarker` / `gesture_recognizer` task |
-| `processFrame(task, source)` | Single-frame inference on an `ImageBitmap` / `HTMLVideoElement` / `HTMLCanvasElement` |
-| `startStream(task, source, cb)` | Per-frame inference on the latest available frame |
+| `processFrame(task, source)` | Single-frame inference on any `FrameSource` (`HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap`, `HTMLImageElement`) |
+| `startStream(task, source, cb, opts?)` | Per-frame inference on the latest available frame; `opts.onError(e)` fires when a frame throws and stops the stream |
 | `stopStream(task)` | Stop streaming for that task |
 | `closeTask(task)` | Free the WASM graph |
 | `dispose()` | Close every task and release the engine |
 
-`createTask` options: `numHands`, `delegate`, `minHandDetectionConfidence`, `minHandPresenceConfidence`, `minTrackingConfidence`, `warmup` (default `true`), `cacheModelBytes` (default `true`).
+`createTask` options: `numHands`, `delegate`, `minHandDetectionConfidence`, `minHandPresenceConfidence`, `minTrackingConfidence`, `warmup` (default `true` — run one dummy frame at creation so the first real frame is fast; `task.warmupMs` is `0` when skipped), `cacheModelBytes` (default `true` — keep the ~8 MB model bytes in memory so later tasks of the same model skip the IPC read; set `false` to save memory).
+
+`startStream(task, source, onResult, opts?)` accepts `StartStreamOptions.onError?: (e: unknown) => void`, called when a frame throws; the stream stops afterwards.
 
 Types: `HandResult`, `GestureResult`, `Task<K>`, `ModelEntry`, `InitInfo`, `MediaPipeError`, `ErrorCodes`.
 
@@ -174,21 +182,25 @@ Every rejection is a `MediaPipeError` with a stable `MP_`-prefixed `code`, so br
 | `MP_PERMISSION_DENIED` | A Tauri capability/permission rejected the command |
 | `MP_MODEL_MISSING` | Model not cached and no download requested |
 | `MP_DOWNLOAD_NOT_ALLOWED` | Model not cached and `allow-download` is missing |
-| `MP_MODEL_DOWNLOAD_FAILED` | Both sources failed |
-| `MP_MODEL_CORRUPT` | Size or SHA256 mismatch — `ensureModel` re-downloads when allowed |
+| `MP_MODEL_DOWNLOAD_FAILED` | Every source failed (repo release, then official bucket), including downloaded bytes that failed SHA256 verification |
+| `MP_MODEL_CORRUPT` | A locally cached file failed size/SHA256 verification — `ensureModel` self-heals by re-downloading when allowed |
 | `MP_UNKNOWN_MODEL` | Not `hand_landmarker` / `gesture_recognizer` |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
 | `MP_STREAM_RUNNING` | `processFrame` while streaming, or a second stream for the same task |
+| `MP_STREAM_NOT_RUNNING` | Internal VIDEO-mode mismatch (not a stream pause) |
 | `MP_INVALID_ARGUMENT` | `numHands`, `delegate` or a confidence threshold is out of range |
 | `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed |
+| `MP_IO` / `MP_UNKNOWN` | Filesystem failure / anything not normalized above |
+
+The full frozen list is in [docs/api-stability.md §3](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md#3-mp_-error-codes).
 
 ## Platform support
 
 | Platform | WebView | Status |
 |---|---|---|
-| macOS | WKWebView | Verified — 17–20 ms per 640×480 frame, 65 fps stream |
-| Windows | WebView2 | Not yet tested |
-| Linux | WebKitGTK | Not yet tested; SIMD and no-SIMD WASM builds are both shipped, so older WebViews still start (GPU may fall back to CPU) |
+| macOS | WKWebView | Verified — Apple Silicon, GPU delegate: ~11 ms median per 640×480 frame, ~55 fps stream (sample measurements, conditions in [docs/e2e-probe.md](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/e2e-probe.md)) |
+| Windows | WebView2 | Verified in CI (`windows-latest`, CPU delegate, shared runner: ~74 ms per frame, ~14 fps) |
+| Linux | WebKitGTK | Not yet verified; headless CI WebKitGTK has no WebGL context. SIMD and no-SIMD WASM builds are both shipped, so older WebViews still start (GPU may fall back to CPU) |
 
 ## Notes
 
@@ -196,8 +208,8 @@ Every rejection is a `MediaPipeError` with a stable `MP_`-prefixed `code`, so br
 - **Privacy.** No frame ever leaves the machine. The only network access is the optional model download.
 - **WASM runtime.** `init()` probes WebAssembly SIMD and picks `vision_wasm_internal.*` or `vision_wasm_nosimd_internal.*`; both ship in the package. Use `{ wasmBasePath }` to serve them yourself.
 
-Full documentation, architecture (ADR-0001: WASM in WebView), camera recipes and benchmarks: **[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [中文文档](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md)
+Full documentation, architecture (ADR-0001: WASM in WebView), camera recipes and benchmarks: **[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [中文文档](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md) · [Chinese README for this package](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 
 ## License
 
-MIT © 2026 dsjerry. Depends on [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) (Apache-2.0). `.task` model files are distributed by Google under their own terms and are not bundled here.
+MIT © 2026 dsjerry. Depends on [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) (Apache-2.0); the WASM runtime bundled in `dist/wasm/` is redistributed under Apache-2.0 — see [THIRD_PARTY_NOTICES.md](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/THIRD_PARTY_NOTICES.md). `.task` model files are distributed by Google under their own terms and are not bundled here.

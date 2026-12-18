@@ -1,9 +1,15 @@
 /**
  * Minimal consumer of tauri-plugin-mediapipe. Four buttons, in the order a
- * real app would call things. `?probe=1` runs the automated acceptance script
- * in ./probe.ts instead of wiring the buttons.
+ * real app would call things.
+ *
+ * When the Vite dev server runs with `MP_PROBE=1` it injects `window.__MP_PROBE`
+ * (see vite.config.ts); in that case this module loads ./probe.ts and runs the
+ * automated acceptance script instead of wiring the buttons. There is no
+ * `?probe=1` query string: Tauri opens the bare devUrl configured in
+ * tauri.conf.json, so a query string could not reach the page.
  */
 import {
+  ErrorCodes,
   closeTask,
   createTask,
   dispose,
@@ -12,6 +18,7 @@ import {
   processFrame,
   startStream,
   stopStream,
+  toMediaPipeError,
   type HandResult,
   type Task,
 } from "tauri-plugin-mediapipe";
@@ -72,6 +79,60 @@ export const HAND_CONNECTIONS: [number, number][] = [
 
 let handTask: Task<"hand_landmarker"> | null = null;
 let streamOn = false;
+let streamBusy = false;
+let streamAnimating = false;
+let streamRaf: number | null = null;
+let streamCapture: MediaStream | null = null;
+let initBusy = false;
+let gestureBusy = false;
+
+const btnInit = document.getElementById("btn-init") as HTMLButtonElement;
+const btnStatic = document.getElementById("btn-static") as HTMLButtonElement;
+const btnStream = document.getElementById("btn-stream") as HTMLButtonElement;
+const btnStop = document.getElementById("btn-stop") as HTMLButtonElement;
+const btnGesture = document.getElementById("btn-gesture") as HTMLButtonElement;
+
+/** Stops the plugin stream (if any) and tears down the synthetic video pipeline. */
+function cleanupStream(reason?: string): boolean {
+  const wasRunning = streamOn;
+  if (handTask) {
+    try {
+      if (stopStream(handTask)) streamOn = false;
+    } catch (e) {
+      log("ERROR stopStream: " + String(e));
+    }
+  }
+  streamOn = false;
+  streamAnimating = false;
+  if (streamRaf !== null) {
+    cancelAnimationFrame(streamRaf);
+    streamRaf = null;
+  }
+  if (streamCapture) {
+    for (const track of streamCapture.getTracks()) track.stop();
+    streamCapture = null;
+  }
+  video.srcObject = null;
+  btnStop.disabled = true;
+  btnStream.disabled = handTask === null || streamBusy;
+  if (wasRunning) {
+    if (reason) {
+      log(reason);
+      setStatus(reason);
+    } else {
+      log("stream stopped");
+      setStatus("stream stopped");
+    }
+  }
+  return wasRunning;
+}
+
+function setTaskButtonsEnabled(enabled: boolean) {
+  btnStatic.disabled = !enabled;
+  btnGesture.disabled = !enabled;
+  btnStream.disabled = !enabled;
+  btnStop.disabled = true;
+}
 
 async function loadHandImage(): Promise<ImageBitmap> {
   const blob = await fetch("/hand.jpg").then((r) => r.blob());
@@ -88,11 +149,28 @@ declare global {
   }
 }
 
-if ((window as Window).__MP_PROBE || new URLSearchParams(location.search).has("probe")) {
+if (window.__MP_PROBE) {
   import("./probe").then((m) => m.runProbe());
 } else {
-  document.getElementById("btn-init")!.onclick = async () => {
+  btnInit.onclick = async () => {
+    if (initBusy) {
+      log("init already in progress");
+      return;
+    }
+    initBusy = true;
+    btnInit.disabled = true;
     try {
+      // Re-clicking init must not leak the previous task (or leave its stream running).
+      if (handTask) {
+        cleanupStream();
+        try {
+          await closeTask(handTask);
+        } catch (e) {
+          log("ERROR closing previous task: " + String(e));
+        }
+        handTask = null;
+        setTaskButtonsEnabled(false);
+      }
       const info = await init();
       log(`init ok: plugin v${info.version}, cache ${info.modelsDir}`);
       const status = await ensureModel("hand_landmarker", { onProgress: (p) => setStatus(`${p.name} ${Math.round((p.received / (p.total || 1)) * 100)}%`) });
@@ -100,65 +178,150 @@ if ((window as Window).__MP_PROBE || new URLSearchParams(location.search).has("p
       const t0 = performance.now();
       handTask = await createTask("hand_landmarker", { numHands: 2 });
       log(`task ${handTask.id} created on ${handTask.delegate}, warm-up ${handTask.warmupMs} ms, total ${Math.round(performance.now() - t0)} ms`);
-      (document.getElementById("btn-static") as HTMLButtonElement).disabled = false;
-      (document.getElementById("btn-stream") as HTMLButtonElement).disabled = false;
-      (document.getElementById("btn-gesture") as HTMLButtonElement).disabled = false;
+      setTaskButtonsEnabled(true);
     } catch (e) {
       log("ERROR " + String(e));
+      setStatus("init failed: " + String(e));
+    } finally {
+      initBusy = false;
+      btnInit.disabled = false;
     }
   };
 
-  document.getElementById("btn-static")!.onclick = async () => {
-    const bmp = await loadHandImage();
-    const t0 = performance.now();
-    const r = await processFrame(handTask!.id, bmp);
-    log(`static: ${r.hands.length} hand(s) in ${Math.round(performance.now() - t0)} ms; first landmark ${JSON.stringify(r.hands[0]?.landmarks[0])}`);
-    draw(bmp, bmp.width, bmp.height, r);
+  btnStatic.onclick = async () => {
+    if (!handTask) {
+      log("init first");
+      return;
+    }
+    if (streamOn) {
+      log("stop the stream before running a static frame (processFrame rejects with MP_STREAM_RUNNING)");
+      return;
+    }
+    try {
+      const bmp = await loadHandImage();
+      const t0 = performance.now();
+      const r = await processFrame(handTask, bmp);
+      log(`static: ${r.hands.length} hand(s) in ${Math.round(performance.now() - t0)} ms; first landmark ${JSON.stringify(r.hands[0]?.landmarks[0])}`);
+      draw(bmp, bmp.width, bmp.height, r);
+      bmp.close();
+    } catch (e) {
+      log("ERROR " + String(e));
+      setStatus("static frame failed: " + String(e));
+    }
   };
 
   // A <video> fed by a canvas that slides the hand photo around — no camera needed.
-  document.getElementById("btn-stream")!.onclick = async () => {
-    const bmp = await loadHandImage();
-    const src = document.createElement("canvas");
-    src.width = 640; src.height = 480;
-    const sctx = src.getContext("2d")!;
-    let phase = 0;
-    const anim = () => {
-      phase += 0.05;
-      sctx.fillStyle = "#222"; sctx.fillRect(0, 0, 640, 480);
-      const s = 0.25, w = bmp.width * s, h = bmp.height * s;
-      sctx.drawImage(bmp, 320 - w / 2 + Math.sin(phase) * 80, 240 - h / 2 + Math.cos(phase) * 40, w, h);
-      requestAnimationFrame(anim);
-    };
-    anim();
-    video.srcObject = src.captureStream(30);
-    await video.play();
+  btnStream.onclick = async () => {
+    if (!handTask) {
+      log("init first");
+      return;
+    }
+    if (streamBusy) {
+      log("stream start already in progress");
+      return;
+    }
+    if (streamOn) {
+      log("stream already running");
+      return;
+    }
+    streamBusy = true;
+    btnStream.disabled = true;
+    try {
+      const bmp = await loadHandImage();
+      const src = document.createElement("canvas");
+      src.width = 640;
+      src.height = 480;
+      const sctx = src.getContext("2d")!;
+      let phase = 0;
+      streamAnimating = true;
+      const anim = () => {
+        if (!streamAnimating) return;
+        phase += 0.05;
+        sctx.fillStyle = "#222";
+        sctx.fillRect(0, 0, 640, 480);
+        const s = 0.25, w = bmp.width * s, h = bmp.height * s;
+        sctx.drawImage(bmp, 320 - w / 2 + Math.sin(phase) * 80, 240 - h / 2 + Math.cos(phase) * 40, w, h);
+        streamRaf = requestAnimationFrame(anim);
+      };
+      anim();
+      streamCapture = src.captureStream(30);
+      video.srcObject = streamCapture;
+      await video.play();
 
-    let frames = 0; const t0 = performance.now();
-    await startStream(handTask!.id, video, (r) => {
-      frames++;
-      draw(video, video.videoWidth, video.videoHeight, r);
-      if (frames % 30 === 0) setStatus(`${frames} frames, ${((frames / (performance.now() - t0)) * 1000).toFixed(1)} fps, ${r.hands.length} hand(s)`);
-    });
-    streamOn = true;
-    (document.getElementById("btn-stop") as HTMLButtonElement).disabled = false;
-    log("stream started");
+      let frames = 0;
+      const t0 = performance.now();
+      await startStream(handTask, video, (r) => {
+        frames++;
+        draw(video, video.videoWidth || src.width, video.videoHeight || src.height, r);
+        if (frames % 30 === 0) setStatus(`${frames} frames, ${((frames / (performance.now() - t0)) * 1000).toFixed(1)} fps, ${r.hands.length} hand(s)`);
+      }, {
+        onError: (e) => {
+          const err = toMediaPipeError(e);
+          log(`stream frame error: ${err.message}`);
+          cleanupStream(`stream stopped after error (${err.code})`);
+        },
+      });
+      streamOn = true;
+      btnStop.disabled = false;
+      btnStream.disabled = true;
+      log("stream started");
+    } catch (e) {
+      const err = toMediaPipeError(e);
+      log("ERROR " + err.message);
+      setStatus("stream failed: " + err.message);
+      // A concurrent start on an already-streaming task must not tear down the running stream.
+      if (err.code !== ErrorCodes.STREAM_RUNNING) cleanupStream();
+    } finally {
+      streamBusy = false;
+      btnStream.disabled = handTask === null || streamOn;
+      if (streamOn) btnStop.disabled = false;
+    }
   };
 
-  document.getElementById("btn-stop")!.onclick = () => {
-    if (streamOn && stopStream(handTask!.id)) log("stream stopped");
-    streamOn = false;
+  btnStop.onclick = () => {
+    if (!handTask) return;
+    if (!cleanupStream()) log("no stream was running");
   };
 
-  document.getElementById("btn-gesture")!.onclick = async () => {
-    const status = await ensureModel("gesture_recognizer");
-    log(`gesture model ${status.status}`);
-    const g = await createTask("gesture_recognizer", { numHands: 1 });
-    const bmp = await loadHandImage();
-    const r = await processFrame(g, bmp);
-    log(`gesture: ${JSON.stringify(r.gestures)}`);
-    await closeTask(g.id);
+  btnGesture.onclick = async () => {
+    if (!handTask) {
+      log("init first");
+      return;
+    }
+    if (gestureBusy) {
+      log("gesture recognition already in progress");
+      return;
+    }
+    gestureBusy = true;
+    btnGesture.disabled = true;
+    let g: Task<"gesture_recognizer"> | null = null;
+    try {
+      const status = await ensureModel("gesture_recognizer");
+      log(`gesture model ${status.status}`);
+      g = await createTask("gesture_recognizer", { numHands: 1 });
+      const bmp = await loadHandImage();
+      const r = await processFrame(g, bmp);
+      log(`gesture: ${JSON.stringify(r.gestures)}`);
+      bmp.close();
+    } catch (e) {
+      const err = toMediaPipeError(e);
+      log("ERROR " + err.message);
+      setStatus("gesture failed: " + err.message);
+    } finally {
+      if (g) {
+        try {
+          await closeTask(g);
+        } catch (e) {
+          log("ERROR closing gesture task: " + String(e));
+        }
+      }
+      gestureBusy = false;
+      btnGesture.disabled = handTask === null;
+    }
   };
 
-  window.addEventListener("beforeunload", () => dispose());
+  window.addEventListener("beforeunload", () => {
+    cleanupStream();
+    void dispose();
+  });
 }
