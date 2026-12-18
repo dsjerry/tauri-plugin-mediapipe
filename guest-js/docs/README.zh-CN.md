@@ -115,7 +115,7 @@ await startStream(task, video, (result) => {
 stopStream(task);                                  // 没有在跑的任务时返回 false
 ```
 
-每个动画帧只取最新一帧处理、不排队，所以消费端再慢也不会累积延迟。`FrameSource` 为 `HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | HTMLImageElement`。任务在流式处理期间，对同一任务调 `processFrame(task, …)` 或重复 `startStream(task, …)` 会以 `MP_STREAM_RUNNING` 拒绝。
+每个动画帧只取最新一帧处理、不排队，所以消费端再慢也不会累积延迟。`FrameSource` 为 `HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | HTMLImageElement | ImageData | VideoFrame`。任务在流式处理期间，对同一任务调 `processFrame(task, …)` 或重复 `startStream(task, …)` 会以 `MP_STREAM_RUNNING` 拒绝。
 
 ### 手势 → “Open_Palm”、“Victory”、“Thumb_Up” …
 
@@ -153,21 +153,23 @@ await downloadModel("hand_landmarker", {
 
 | 导出 | 作用 |
 |---|---|
-| `init(options?)` | 启动引擎并定位 WASM 运行时；失败后可重试 |
+| `init(options?)` | 启动引擎并定位 WASM 运行时；失败后可重试；`dispose()` 会重置状态，可再次调用 |
+| `initInfo()` | 上一次成功 `init()` 的载荷 |
+| `isInitialized()` | 当前是否已完成初始化（初始化前与 `dispose()` 后为 `false`） |
 | `ensureModel(name, opts?)` | 确保模型已缓存，获准时可顺带下载；损坏缓存会自愈 |
 | `downloadModel(name, opts?)` | 强制下载；通过 `mediapipe://model-progress` 事件上报进度 |
 | `listModels()` | 返回清单 + 每个模型的缓存状态（只读磁盘） |
 | `removeModel(name)` | 删除已缓存的模型文件（只动磁盘） |
 | `createTask(kind, options?)` | 创建 `hand_landmarker` / `gesture_recognizer` 任务 |
-| `processFrame(task, source)` | 单帧推理，source 支持任意 `FrameSource`（`HTMLVideoElement`、`HTMLCanvasElement`、`OffscreenCanvas`、`ImageBitmap`、`HTMLImageElement`） |
-| `startStream(task, source, cb, opts?)` | 按动画帧推理最新可用的一帧；`opts.onError(e)` 在帧抛错时触发并停止流 |
+| `processFrame(task, source)` | 单帧推理，source 支持任意 `FrameSource`（`HTMLVideoElement`、`HTMLCanvasElement`、`OffscreenCanvas`、`ImageBitmap`、`HTMLImageElement`、`ImageData`、`VideoFrame`） |
+| `startStream(task, source, cb, opts?)` | 按动画帧推理最新可用的一帧；`opts.onError(e)` 在帧抛错时触发并停止流；`opts.maxFps` 限制帧率；`opts.signal` 在 abort 时停止流 |
 | `stopStream(task)` | 停止该任务的流 |
 | `closeTask(task)` | 释放 WASM 图 |
-| `dispose()` | 关闭所有任务并释放引擎 |
+| `dispose()` | 关闭所有任务、释放引擎并重置初始化状态 |
 
-`createTask` 选项：`numHands`、`delegate`、`minHandDetectionConfidence`、`minHandPresenceConfidence`、`minTrackingConfidence`、`warmup`（默认 `true` —— 创建时跑一帧预热，让首帧更快；跳过时 `task.warmupMs` 为 `0`）、`cacheModelBytes`（默认 `true` —— 把约 8 MB 模型字节留在内存，后续同类任务免去 IPC 读取；设为 `false` 可省内存）。
+`createTask` 选项：`numHands`（1–8 的整数）、`delegate`、`minHandDetectionConfidence`、`minHandPresenceConfidence`、`minTrackingConfidence`、`warmup`（boolean，默认 `true` —— 创建时跑一帧预热，让首帧更快；跳过时 `task.warmupMs` 为 `0`）、`cacheModelBytes`（boolean，默认 `true` —— 把约 8 MB 模型字节留在内存，后续同类任务免去 IPC 读取；设为 `false` 可省内存）。非法选项会以 `MP_INVALID_ARGUMENT` 拒绝。
 
-`startStream(task, source, onResult, opts?)` 支持 `StartStreamOptions.onError?: (e: unknown) => void`，某帧抛错时调用，随后流停止。
+`startStream(task, source, onResult, opts?)` 的 `StartStreamOptions`：`onError?: (e: unknown) => void`（某帧抛错时调用，随后流停止）、`maxFps?: number`（可选帧率上限，默认不限制）、`signal?: AbortSignal`（abort 时停止流；启动前已 abort 会以 `MP_INVALID_ARGUMENT` 拒绝）。
 
 类型：`HandResult`、`GestureResult`、`Task<K>`、`ModelEntry`、`InitInfo`、`MediaPipeError`、`ErrorCodes`。
 
@@ -188,7 +190,7 @@ await downloadModel("hand_landmarker", {
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | id 不存在 / 任务已关闭 |
 | `MP_STREAM_RUNNING` | 任务正在流式处理时调用 `processFrame`，或同一任务重复开流 |
 | `MP_STREAM_NOT_RUNNING` | 内部 VIDEO 模式不匹配（不是“流已暂停”） |
-| `MP_INVALID_ARGUMENT` | `numHands`、`delegate` 或置信度阈值超范围 |
+| `MP_INVALID_ARGUMENT` | 选项非法：`numHands`（1–8）、`delegate`、置信度阈值、非 boolean 的 `warmup`/`cacheModelBytes`、非法流选项，或启动前已 abort 的 `signal` |
 | `MP_ENGINE_INIT_FAILED` | GPU **与** CPU 两种 delegate 都启动失败 |
 | `MP_IO` / `MP_UNKNOWN` | 文件系统错误 / 上面没归一化的其他错误 |
 

@@ -10,7 +10,7 @@ Every item below is marked with one of three states:
 | **experimental** | Usable, but the exact shape may still change in a minor release. Callers must not depend on the details. |
 | **internal** | Implementation detail. It exists in the tree, it may be called by the other half of the plugin, but it is **not** a supported entry point. It can change or disappear in any release without a major version bump. |
 
-Counts of the frozen surface: **14 npm runtime exports** (11 functions + 3 values),
+Counts of the frozen surface: **16 npm runtime exports** (14 functions + 2 values),
 **21 exported TypeScript types**, **16 `MP_*` error codes**, **15 permission
 identifiers** (14 command permissions + 1 permission set), **6 Rust commands**.
 
@@ -18,11 +18,13 @@ identifiers** (14 command permissions + 1 permission set), **6 Rust commands**.
 
 ## 1. npm runtime exports (`tauri-plugin-mediapipe`)
 
-Source: `guest-js/src/index.ts`. All 14 runtime exports are **frozen**.
+Source: `guest-js/src/index.ts`. All 16 runtime exports are **frozen**.
 
 | Export | State | Signature | Result / notes |
 | --- | --- | --- | --- |
-| `init` | frozen | `init(opts?: InitOptions): Promise<InitInfo>` | Loads the WASM runtime, creates the model cache dir. Idempotent; a failed init can be retried. |
+| `init` | frozen | `init(opts?: InitOptions): Promise<InitInfo>` | Loads the WASM runtime, creates the model cache dir. Idempotent; a failed init can be retried. `dispose()` resets engine state so `init()` can be called again. |
+| `initInfo` | frozen | `initInfo(): InitInfo` | Payload of the last successful `init()`; empty before init and after `dispose()`. |
+| `isInitialized` | frozen | `isInitialized(): boolean` | `true` after a successful `init()`; `false` before init and after `dispose()`. |
 | `ensureModel` | frozen | `ensureModel(name: ModelName, opts?: EnsureModelOptions): Promise<ModelStatus>` | Local copy wins; a corrupt cache is removed and re-downloaded when downloads are allowed. Rejects `MP_MODEL_MISSING` / `MP_MODEL_CORRUPT` when `opts.download === false`. |
 | `downloadModel` | frozen | `downloadModel(name: ModelName, opts?: DownloadModelOptions): Promise<ModelStatus>` | Forces a download, replacing a cached copy. Requires `mediapipe:allow-download`. |
 | `listModels` | frozen | `listModels(): Promise<ModelEntry[]>` | Manifest + cache status for every known model. Disk only. |
@@ -32,7 +34,7 @@ Source: `guest-js/src/index.ts`. All 14 runtime exports are **frozen**.
 | `startStream` | frozen | `startStream<K extends ModelName>(task: Task<K> \| string, source: FrameSource, onResult: (r: ResultFor<K>) => void, opts?: StartStreamOptions): Promise<void>` | Latest-frame-only RAF loop. |
 | `stopStream` | frozen | `stopStream(task: Task \| string): boolean` | `false` when no stream was running. |
 | `closeTask` | frozen | `closeTask(task: Task \| string): Promise<void>` | Later calls with the same id reject with `MP_TASK_CLOSED`. |
-| `dispose` | frozen | `dispose(): Promise<void>` | Closes every task and stream; call on app exit. |
+| `dispose` | frozen | `dispose(): Promise<void>` | Closes every task and stream and resets engine state (fileset, init state, model-byte cache); `init()` may be called again afterwards. |
 | `ErrorCodes` | frozen | `Record<string, "MP_*">` | The stable error-code table (section 3). |
 | `MediaPipeError` | frozen | `class MediaPipeError extends Error { readonly code: ErrorCode }` | Every rejection thrown by this package is a `MediaPipeError`; `message` is prefixed with the code. |
 | `toMediaPipeError` | frozen | `toMediaPipeError(e: unknown): MediaPipeError` | Normalizes anything thrown by `invoke()` or the engine. |
@@ -52,7 +54,7 @@ All 21 types are **frozen**.
 | `HandResult` | frozen | `{ hands: HandLandmarks[] }` |
 | `GestureResult` | frozen | `HandResult & { gestures: Gesture[] }` |
 | `ResultFor<K>` | frozen | `K extends "hand_landmarker" ? HandResult : GestureResult` |
-| `FrameSource` | frozen | `HTMLVideoElement \| HTMLCanvasElement \| OffscreenCanvas \| ImageBitmap \| HTMLImageElement` |
+| `FrameSource` | frozen | `HTMLVideoElement \| HTMLCanvasElement \| OffscreenCanvas \| ImageBitmap \| HTMLImageElement \| ImageData \| VideoFrame` |
 | `CreateTaskOptions` | frozen | `{ numHands?; delegate?; minHandDetectionConfidence?; minHandPresenceConfidence?; minTrackingConfidence?; warmup?; cacheModelBytes? }` |
 | `Task<K>` | frozen | `{ readonly id: string; readonly kind: K; readonly delegate: Delegate; readonly numHands: number; readonly warmupMs: number; readonly closed: boolean }` |
 | `DownloadProgress` | frozen | `{ name: ModelName; received: number; total: number }` |
@@ -63,12 +65,12 @@ All 21 types are **frozen**.
 | `EnsureModelOptions` | frozen | `{ download?: boolean; onProgress?: (p: DownloadProgress) => void }` |
 | `DownloadModelOptions` | frozen | `{ onProgress?: (p: DownloadProgress) => void }` |
 | `InitOptions` | frozen | `{ wasmBasePath?: string }` |
-| `StartStreamOptions` | frozen | `{ onError?: (e: unknown) => void }` |
+| `StartStreamOptions` | frozen | `{ onError?: (e: unknown) => void; maxFps?: number; signal?: AbortSignal }` |
 
 > **`ErrorCode` is exported from the package root.** The type is defined in
 > `guest-js/src/errors.ts` and re-exported by `guest-js/src/index.ts`
 > (`export type { ErrorCode } from "./errors.js";`). It is a type-only export —
-> the runtime exports are unchanged (still the 14 values and functions listed
+> the runtime exports are unchanged (still the 16 values and functions listed
 > above). Two guards keep it from disappearing again:
 > `guest-js/test/types/export-surface.ts` (a `tsc --noEmit` fixture that fails
 > to compile if the export is dropped, wired into `npm test` via
@@ -134,7 +136,7 @@ values below.
 | `MP_TASK_CLOSED` | frozen | guest | The task was closed. |
 | `MP_STREAM_NOT_RUNNING` | frozen | guest | The task is not in VIDEO mode. |
 | `MP_STREAM_RUNNING` | frozen | guest | The task already has a stream / is streaming. |
-| `MP_INVALID_ARGUMENT` | frozen | guest | An option is out of range (`numHands`, `delegate`, confidence values). |
+| `MP_INVALID_ARGUMENT` | frozen | guest | An option is out of range (`numHands` 1–8, `delegate`, confidence values), a non-boolean flag (`warmup`, `cacheModelBytes`), invalid stream options, or an already-aborted `signal`. |
 | `MP_ENGINE_INIT_FAILED` | frozen | guest | MediaPipe refused to create the task (both GPU and CPU failed). |
 | `MP_PERMISSION_DENIED` | frozen | guest | Tauri's own permission check rejected the command. |
 | `MP_IO` | frozen | Rust | A filesystem error. |

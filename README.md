@@ -152,12 +152,14 @@ await startStream(task, video, (result) => {
 }, {
   // Called when a frame throws; the stream stops afterwards.
   onError: (e) => console.error("stream failed", e),
+  maxFps: 30,                                       // optional rate cap (default: unlimited)
+  // signal: abortSignal,                             // optional: aborting the signal stops the stream
 });
 
 stopStream(task);                                   // returns false if nothing was running
 ```
 
-The stream processes only the latest frame on each animation tick — nothing is queued, so a slow consumer never builds latency. `source` (`FrameSource`) can be an `HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap` or `HTMLImageElement`. While a task is streaming, `processFrame(task, …)` on the same task and a second `startStream(task, …)` both reject with `MP_STREAM_RUNNING` — call `stopStream` first.
+The stream processes only the latest frame on each animation tick — nothing is queued, so a slow consumer never builds latency. `source` (`FrameSource`) can be an `HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap`, `HTMLImageElement`, `ImageData` or `VideoFrame`. Optional `maxFps` caps the processing rate and `signal` stops the stream on abort (an already-aborted signal rejects `startStream` with `MP_INVALID_ARGUMENT`). While a task is streaming, `processFrame(task, …)` on the same task and a second `startStream(task, …)` both reject with `MP_STREAM_RUNNING` — call `stopStream` first.
 
 ### 4. Gesture recognizer — "Open_Palm", "Victory", "Thumb_Up", …
 
@@ -171,7 +173,9 @@ const result = await processFrame(gesture, bitmap);
 console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // e.g. "Open_Palm" 0.65
 ```
 
-Several tasks (hand + gesture, or two of the same kind) can live at once; `dispose()` closes all of them on exit.
+Several tasks (hand + gesture, or two of the same kind) can live at once; `dispose()` closes all of them and resets the engine state (a later `init()` starts fresh). `initInfo()` returns the last successful `init()` payload and `isInitialized()` reports whether `init()` has succeeded.
+
+`numHands` must be an integer from 1 to 8; `warmup` and `cacheModelBytes` must be booleans — invalid options reject with `MP_INVALID_ARGUMENT`.
 
 ### 5. Model cache — inspect, force-download, remove
 
@@ -211,7 +215,7 @@ Every rejection carries a stable code with the `MP_` prefix, so you can branch o
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
 | `MP_STREAM_RUNNING` | `processFrame` while that task is streaming, or a second stream for the same task |
 | `MP_STREAM_NOT_RUNNING` | Internal VIDEO-mode mismatch (not a stream pause) |
-| `MP_INVALID_ARGUMENT` | `numHands`, `delegate` or a confidence threshold is out of range |
+| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` (1–8), `delegate`, a confidence threshold, non-boolean `warmup`/`cacheModelBytes`, invalid stream options, or an already-aborted `signal` |
 | `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed to start |
 | `MP_IO` / `MP_UNKNOWN` | Filesystem failure / anything not normalized above |
 

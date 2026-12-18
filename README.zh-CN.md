@@ -145,12 +145,14 @@ await startStream(task, video, (result) => {
 }, {
   // 某帧抛错时调用；之后流会停止。
   onError: (e) => console.error("stream failed", e),
+  maxFps: 30,                                       // 可选：限制每秒处理帧数（默认不限制）
+  // signal: abortSignal,                             // 可选：abort 后停止流
 });
 
 stopStream(task);                                   // 没有在跑的流时返回 false
 ```
 
-流式模式每个动画帧只处理最新的一帧 —— 不排队，所以消费再慢也不会累积延迟。`source`（`FrameSource`）支持 `HTMLVideoElement`、`HTMLCanvasElement`、`OffscreenCanvas`、`ImageBitmap`、`HTMLImageElement`。任务在流式处理期间，对同一任务调用 `processFrame(task, …)` 或重复 `startStream(task, …)` 都会以 `MP_STREAM_RUNNING` 拒绝 —— 需先 `stopStream`。
+流式模式每个动画帧只处理最新的一帧 —— 不排队，所以消费再慢也不会累积延迟。`source`（`FrameSource`）支持 `HTMLVideoElement`、`HTMLCanvasElement`、`OffscreenCanvas`、`ImageBitmap`、`HTMLImageElement`、`ImageData`、`VideoFrame`。可选 `maxFps` 限制处理帧率，`signal` 可在 abort 时停止流（若 signal 在启动前已 abort，`startStream` 会以 `MP_INVALID_ARGUMENT` 拒绝）。任务在流式处理期间，对同一任务调用 `processFrame(task, …)` 或重复 `startStream(task, …)` 都会以 `MP_STREAM_RUNNING` 拒绝 —— 需先 `stopStream`。
 
 ### 4. 手势识别 —— "Open_Palm"、"Victory"、"Thumb_Up"……
 
@@ -164,7 +166,9 @@ const result = await processFrame(gesture, bitmap);
 console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // 例如 "Open_Palm" 0.65
 ```
 
-多个任务（手部 + 手势，或同种多个）可以同时存在；退出时调用 `dispose()` 一次全部关闭。
+多个任务（手部 + 手势，或同种多个）可以同时存在；`dispose()` 会关闭全部任务并重置引擎状态（之后再调用 `init()` 可重新开始）。`initInfo()` 返回上一次成功 `init()` 的载荷，`isInitialized()` 返回当前是否已初始化。
+
+`numHands` 必须是 1–8 的整数；`warmup`、`cacheModelBytes` 必须是 boolean —— 非法选项会以 `MP_INVALID_ARGUMENT` 拒绝。
 
 ### 5. 模型缓存 —— 查看、强制下载、删除
 
@@ -204,7 +208,7 @@ await downloadModel("hand_landmarker", {
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | id 不存在 / 任务已关闭 |
 | `MP_STREAM_RUNNING` | 任务正在流式处理时调用 `processFrame`，或同一任务重复开流 |
 | `MP_STREAM_NOT_RUNNING` | 内部 VIDEO 模式不匹配（不是“流已暂停”） |
-| `MP_INVALID_ARGUMENT` | `numHands`、`delegate` 或置信度阈值超出范围 |
+| `MP_INVALID_ARGUMENT` | 选项非法：`numHands`（1–8）、`delegate`、置信度阈值、非 boolean 的 `warmup`/`cacheModelBytes`、非法流选项，或启动前已 abort 的 `signal` |
 | `MP_ENGINE_INIT_FAILED` | GPU 和 CPU 两种 delegate 都启动失败 |
 | `MP_IO` / `MP_UNKNOWN` | 文件系统错误 / 上面没归一化的其他错误 |
 

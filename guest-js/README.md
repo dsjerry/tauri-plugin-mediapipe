@@ -115,7 +115,7 @@ await startStream(task, video, (result) => {
 stopStream(task);                                  // false if nothing was running
 ```
 
-Only the latest frame is processed on each animation tick — nothing is queued, so a slow consumer never accumulates latency. `FrameSource` is `HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | HTMLImageElement`. While a task is streaming, `processFrame(task, …)` and a second `startStream(task, …)` on the same task reject with `MP_STREAM_RUNNING`.
+Only the latest frame is processed on each animation tick — nothing is queued, so a slow consumer never accumulates latency. `FrameSource` is `HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | HTMLImageElement | ImageData | VideoFrame`. While a task is streaming, `processFrame(task, …)` and a second `startStream(task, …)` on the same task reject with `MP_STREAM_RUNNING`.
 
 ### Gestures → "Open_Palm", "Victory", "Thumb_Up", …
 
@@ -153,21 +153,23 @@ await downloadModel("hand_landmarker", {
 
 | Export | Purpose |
 |---|---|
-| `init(options?)` | Boot the engine and resolve the WASM runtime; retryable on failure |
+| `init(options?)` | Boot the engine and resolve the WASM runtime; retryable on failure; `dispose()` resets it so it can be called again |
+| `initInfo()` | Payload of the last successful `init()` |
+| `isInitialized()` | Whether `init()` has succeeded (`false` before init and after `dispose()`) |
 | `ensureModel(name, opts?)` | Ensure a model is cached, downloading if permitted; self-heals a corrupt cache |
 | `downloadModel(name, opts?)` | Force a download; emits `mediapipe://model-progress` events |
 | `listModels()` | Manifest + cache status for every known model (disk only) |
 | `removeModel(name)` | Delete a cached model file (disk only) |
 | `createTask(kind, options?)` | Create a `hand_landmarker` / `gesture_recognizer` task |
-| `processFrame(task, source)` | Single-frame inference on any `FrameSource` (`HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap`, `HTMLImageElement`) |
-| `startStream(task, source, cb, opts?)` | Per-frame inference on the latest available frame; `opts.onError(e)` fires when a frame throws and stops the stream |
+| `processFrame(task, source)` | Single-frame inference on any `FrameSource` (`HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap`, `HTMLImageElement`, `ImageData`, `VideoFrame`) |
+| `startStream(task, source, cb, opts?)` | Per-frame inference on the latest available frame; `opts.onError(e)` fires when a frame throws and stops the stream; `opts.maxFps` caps the frame rate; `opts.signal` stops on abort |
 | `stopStream(task)` | Stop streaming for that task |
 | `closeTask(task)` | Free the WASM graph |
-| `dispose()` | Close every task and release the engine |
+| `dispose()` | Close every task, release the engine and reset init state |
 
-`createTask` options: `numHands`, `delegate`, `minHandDetectionConfidence`, `minHandPresenceConfidence`, `minTrackingConfidence`, `warmup` (default `true` — run one dummy frame at creation so the first real frame is fast; `task.warmupMs` is `0` when skipped), `cacheModelBytes` (default `true` — keep the ~8 MB model bytes in memory so later tasks of the same model skip the IPC read; set `false` to save memory).
+`createTask` options: `numHands` (integer 1–8), `delegate`, `minHandDetectionConfidence`, `minHandPresenceConfidence`, `minTrackingConfidence`, `warmup` (boolean, default `true` — run one dummy frame at creation so the first real frame is fast; `task.warmupMs` is `0` when skipped), `cacheModelBytes` (boolean, default `true` — keep the ~8 MB model bytes in memory so later tasks of the same model skip the IPC read; set `false` to save memory). Invalid options reject with `MP_INVALID_ARGUMENT`.
 
-`startStream(task, source, onResult, opts?)` accepts `StartStreamOptions.onError?: (e: unknown) => void`, called when a frame throws; the stream stops afterwards.
+`startStream(task, source, onResult, opts?)` accepts `StartStreamOptions`: `onError?: (e: unknown) => void` (called when a frame throws; the stream stops afterwards), `maxFps?: number` (optional rate cap, default unlimited), `signal?: AbortSignal` (stops the stream on abort; an already-aborted signal rejects with `MP_INVALID_ARGUMENT`).
 
 Types: `HandResult`, `GestureResult`, `Task<K>`, `ModelEntry`, `InitInfo`, `MediaPipeError`, `ErrorCodes`.
 
@@ -188,7 +190,7 @@ Every rejection is a `MediaPipeError` with a stable `MP_`-prefixed `code`, so br
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |
 | `MP_STREAM_RUNNING` | `processFrame` while streaming, or a second stream for the same task |
 | `MP_STREAM_NOT_RUNNING` | Internal VIDEO-mode mismatch (not a stream pause) |
-| `MP_INVALID_ARGUMENT` | `numHands`, `delegate` or a confidence threshold is out of range |
+| `MP_INVALID_ARGUMENT` | An option is invalid: `numHands` (1–8), `delegate`, a confidence threshold, non-boolean `warmup`/`cacheModelBytes`, invalid stream options, or an already-aborted `signal` |
 | `MP_ENGINE_INIT_FAILED` | GPU **and** CPU delegates both failed |
 | `MP_IO` / `MP_UNKNOWN` | Filesystem failure / anything not normalized above |
 
