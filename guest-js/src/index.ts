@@ -10,6 +10,7 @@
  * await closeTask(task);
  * ```
  */
+import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import {
@@ -19,6 +20,7 @@ import {
   detectOnce,
   downloadModelNow,
   ensureModelLocal,
+  forgetModelBytes,
   getEntry,
   initInfo,
   initialize,
@@ -30,12 +32,14 @@ import {
 } from "./engine.js";
 import { ErrorCodes, MediaPipeError, toMediaPipeError } from "./errors.js";
 import * as stream from "./stream.js";
+import { assertImportSourcePath, assertModelName } from "./validate.js";
 import type {
   CreateTaskOptions,
   DownloadModelOptions,
   DownloadProgress,
   EnsureModelOptions,
   FrameSource,
+  ImportResult,
   InitInfo,
   InitOptions,
   ModelEntry,
@@ -172,9 +176,36 @@ export async function removeModel(name: ModelName): Promise<RemoveModelResult> {
 }
 
 /**
+ * Imports a locally bundled manifest model file (`sourcePath` on disk) into the
+ * cache, verifying its size and SHA256 against the manifest before writing it
+ * atomically. Disk only: no network access and no `allow-download` permission
+ * needed. Rejects with `MP_MODEL_CORRUPT` when the source does not match,
+ * `MP_IO` when the source cannot be read, and `MP_UNKNOWN_MODEL` for unknown
+ * model names. Cached bytes for `name` are forgotten on success because the
+ * cached file may have been replaced.
+ */
+export async function importModel(name: ModelName, sourcePath: string): Promise<ImportResult> {
+  try {
+    assertModelName(name);
+    assertImportSourcePath(sourcePath);
+    assertReady();
+    const result = await invoke<ImportResult>("plugin:mediapipe|import_model", {
+      name,
+      sourcePath,
+    });
+    forgetModelBytes(name);
+    return result;
+  } catch (e) {
+    throw toMediaPipeError(e);
+  }
+}
+
+/**
  * Creates a task for any manifest model (`hand_landmarker`, `gesture_recognizer`,
  * `pose_landmarker`, `face_detector`, `face_landmarker`). The model must already
- * be cached (`ensureModel`). Falls back from GPU to CPU delegate automatically.
+ * be cached (`ensureModel` / `importModel`) unless `opts.modelBytes` supplies
+ * the bytes directly (skipping the cache and `read_model` IPC). Falls back from
+ * GPU to CPU delegate automatically.
  */
 export async function createTask<K extends ModelName>(kind: K, opts: CreateTaskOptions = {}): Promise<Task<K>> {
   try {

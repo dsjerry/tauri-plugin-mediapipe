@@ -106,7 +106,19 @@ export function normalizeCreateTaskOptions(value: unknown): CreateTaskOptions {
   normalizeCount("numPoses", opts.numPoses, 1, MAX_NUM_POSES);
   normalizeCount("numFaces", opts.numFaces, 1, MAX_NUM_FACES);
   normalizeDelegate(opts.delegate);
+  if (opts.modelBytes !== undefined) {
+    if (!(opts.modelBytes instanceof Uint8Array) || opts.modelBytes.length === 0) {
+      throw invalidArgument("modelBytes", "must be a non-empty Uint8Array");
+    }
+  }
   return value as CreateTaskOptions;
+}
+
+/** Validates the `sourcePath` argument of `importModel`. */
+export function assertImportSourcePath(sourcePath: unknown): asserts sourcePath is string {
+  if (typeof sourcePath !== "string" || sourcePath.trim().length === 0) {
+    throw invalidArgument("sourcePath", "must be a non-empty string");
+  }
 }
 
 export function assertOnResult(onResult: unknown): void {

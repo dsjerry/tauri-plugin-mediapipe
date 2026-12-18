@@ -10,9 +10,9 @@ Every item below is marked with one of three states:
 | **experimental** | Usable, but the exact shape may still change in a minor release. Callers must not depend on the details. |
 | **internal** | Implementation detail. It exists in the tree, it may be called by the other half of the plugin, but it is **not** a supported entry point. It can change or disappear in any release without a major version bump. |
 
-Counts of the frozen surface: **16 npm runtime exports** (14 functions + 2 values),
-**30 exported TypeScript types**, **16 `MP_*` error codes**, **15 permission
-identifiers** (14 command permissions + 1 permission set), **6 Rust commands**.
+Counts of the frozen surface: **17 npm runtime exports** (15 functions + 2 values),
+**31 exported TypeScript types**, **16 `MP_*` error codes**, **17 permission
+identifiers** (16 command permissions + 1 permission set), **7 Rust commands**.
 The five manifest models are `hand_landmarker`, `gesture_recognizer`,
 `pose_landmarker`, `face_detector` and `face_landmarker`; their official bucket
 URLs are version-pinned (`/float16/1/`).
@@ -21,7 +21,7 @@ URLs are version-pinned (`/float16/1/`).
 
 ## 1. npm runtime exports (`tauri-plugin-mediapipe`)
 
-Source: `guest-js/src/index.ts`. All 16 runtime exports are **frozen**.
+Source: `guest-js/src/index.ts`. All 17 runtime exports are **frozen**.
 
 | Export | State | Signature | Result / notes |
 | --- | --- | --- | --- |
@@ -32,7 +32,8 @@ Source: `guest-js/src/index.ts`. All 16 runtime exports are **frozen**.
 | `downloadModel` | frozen | `downloadModel(name: ModelName, opts?: DownloadModelOptions): Promise<ModelStatus>` | Forces a download, replacing a cached copy. Requires `mediapipe:allow-download`. |
 | `listModels` | frozen | `listModels(): Promise<ModelEntry[]>` | Manifest + cache status for every known model. Disk only. |
 | `removeModel` | frozen | `removeModel(name: ModelName): Promise<RemoveModelResult>` | Deletes a cached model. Disk only. |
-| `createTask` | frozen | `createTask<K extends ModelName>(kind: K, opts?: CreateTaskOptions): Promise<Task<K>>` | Creates a task; the model must already be cached. GPU falls back to CPU automatically. |
+| `importModel` | frozen | `importModel(name: ModelName, sourcePath: string): Promise<ImportResult>` | Copies a locally bundled manifest model file (`.task`/`.tflite`) into the cache after verifying its size and SHA256; disk only, no network and no `allow-download` needed. Rejects `MP_MODEL_CORRUPT` when the source size/SHA256 does not match, `MP_IO` when the source cannot be read, `MP_UNKNOWN_MODEL` for unknown model names, and `MP_INVALID_ARGUMENT` for an empty/non-string `sourcePath`. On success the cached bytes for `name` are forgotten. |
+| `createTask` | frozen | `createTask<K extends ModelName>(kind: K, opts?: CreateTaskOptions): Promise<Task<K>>` | Creates a task; the model must already be cached unless `opts.modelBytes` supplies compatible bytes directly (skipping the cache and `read_model` IPC). GPU falls back to CPU automatically. |
 | `processFrame` | frozen | `processFrame<K extends ModelName>(task: Task<K> \| string, frame: FrameSource): Promise<ResultFor<K>>` | One frame in IMAGE mode. Rejects `MP_STREAM_RUNNING` if the task is streaming. |
 | `startStream` | frozen | `startStream<K extends ModelName>(task: Task<K> \| string, source: FrameSource, onResult: (r: ResultFor<K>) => void, opts?: StartStreamOptions): Promise<void>` | Latest-frame-only RAF loop. |
 | `stopStream` | frozen | `stopStream(task: Task \| string): boolean` | `false` when no stream was running. |
@@ -44,7 +45,7 @@ Source: `guest-js/src/index.ts`. All 16 runtime exports are **frozen**.
 
 ### Exported TypeScript types (`export type * from "./types.js"` plus `ErrorCode`)
 
-All 30 types are **frozen** (the nine new result/option types were added in
+All 31 types are **frozen** (the ten new result/option types were added in
 1.x; additions are allowed, removals or semantic changes require 2.0).
 
 | Type | State | Shape |
@@ -68,12 +69,13 @@ All 30 types are **frozen** (the nine new result/option types were added in
 | `FaceResult` | frozen | `{ faces: Face[] }` |
 | `ResultFor<K>` | frozen | `hand_landmarker`→`HandResult`, `gesture_recognizer`→`GestureResult`, `pose_landmarker`→`PoseResult`, `face_detector`→`DetectionResult`, `face_landmarker`→`FaceResult` |
 | `FrameSource` | frozen | `HTMLVideoElement \| HTMLCanvasElement \| OffscreenCanvas \| ImageBitmap \| HTMLImageElement \| ImageData \| VideoFrame` |
-| `CreateTaskOptions` | frozen | `{ delegate?; warmup?; cacheModelBytes?; minTrackingConfidence?; numHands?; minHandDetectionConfidence?; minHandPresenceConfidence?; numPoses?; minPoseDetectionConfidence?; minPosePresenceConfidence?; numFaces?; minFaceDetectionConfidence?; minFacePresenceConfidence?; minFaceSuppressionThreshold?; outputFaceBlendshapes?; outputFacialTransformationMatrixes? }` — per-kind applicability is documented in `types.ts`; valid options a kind does not use are ignored, counts must be integers 1–8, thresholds 0–1 and booleans must be booleans (otherwise `MP_INVALID_ARGUMENT`) |
+| `CreateTaskOptions` | frozen | `{ delegate?; warmup?; cacheModelBytes?; modelBytes?: Uint8Array; minTrackingConfidence?; numHands?; minHandDetectionConfidence?; minHandPresenceConfidence?; numPoses?; minPoseDetectionConfidence?; minPosePresenceConfidence?; numFaces?; minFaceDetectionConfidence?; minFacePresenceConfidence?; minFaceSuppressionThreshold?; outputFaceBlendshapes?; outputFacialTransformationMatrixes? }` — per-kind applicability is documented in `types.ts`; valid options a kind does not use are ignored, counts must be integers 1–8, thresholds 0–1 and booleans must be booleans (otherwise `MP_INVALID_ARGUMENT`). `modelBytes` must be a non-empty `Uint8Array`; it bypasses the disk cache and `read_model` IPC, takes precedence over `cacheModelBytes`, and is never stored in the in-memory model-byte cache. |
 | `Task<K>` | frozen | `{ readonly id: string; readonly kind: K; readonly delegate: Delegate; readonly numHands: number; readonly warmupMs: number; readonly closed: boolean }` — `numHands` is `0` for pose/face tasks, which do not track hands |
 | `DownloadProgress` | frozen | `{ name: ModelName; received: number; total: number }` |
 | `ModelStatus` | frozen | `{ name: ModelName; status: "cached" \| "downloaded"; source: "release" \| "official" \| null; path: string; size: number }` |
 | `ModelEntry` | frozen | `{ name: ModelName; file: string; sha256: string; expectedSize: number; cached: boolean; actualSize: number \| null; path: string; error: ErrorCode \| null }` |
 | `RemoveModelResult` | frozen | `{ name: ModelName; removed: boolean; path: string }` |
+| `ImportResult` | frozen | `{ name: ModelName; path: string; size: number }` — final cached path and verified size after `importModel` |
 | `InitInfo` | frozen | `{ version: string; modelsDir: string; cached: ModelName[]; models: ModelEntry[] }` — `version` is the **Rust crate** version |
 | `EnsureModelOptions` | frozen | `{ download?: boolean; onProgress?: (p: DownloadProgress) => void }` |
 | `DownloadModelOptions` | frozen | `{ onProgress?: (p: DownloadProgress) => void }` |
@@ -83,7 +85,7 @@ All 30 types are **frozen** (the nine new result/option types were added in
 > **`ErrorCode` is exported from the package root.** The type is defined in
 > `guest-js/src/errors.ts` and re-exported by `guest-js/src/index.ts`
 > (`export type { ErrorCode } from "./errors.js";`). It is a type-only export —
-> the runtime exports are unchanged (still the 16 values and functions listed
+> the runtime exports are unchanged (still the 17 values and functions listed
 > above). Two guards keep it from disappearing again:
 > `guest-js/test/types/export-surface.ts` (a `tsc --noEmit` fixture that fails
 > to compile if the export is dropped, wired into `npm test` via
@@ -100,7 +102,7 @@ All 30 types are **frozen** (the nine new result/option types were added in
 
 ## 2. Rust commands
 
-Source: `src/commands.rs`, registered in `src/lib.rs`. All 6 commands are
+Source: `src/commands.rs`, registered in `src/lib.rs`. All 7 commands are
 **frozen**: the command name (as used in `plugin:mediapipe|<name>`) and the
 argument and result shapes will not change in 1.x.
 
@@ -112,6 +114,7 @@ argument and result shapes will not change in 1.x.
 | `read_model` | frozen (command) / **internal** (for JS callers) | `name: string` | raw model bytes as an `ArrayBuffer`; the bytes are SHA256-verified before they are returned |
 | `list_models` | frozen | none | `ModelEntry[]` — disk only |
 | `remove_model` | frozen | `name: string` | `{ name, removed: boolean, path }` — disk only |
+| `import_model` | frozen | `name: string, sourcePath: string` | `{ name, path, size }` — copies a local source file into the cache after verifying its size and SHA256 atomically; disk only, no network |
 
 `ModelEntry` on the wire: `{ name, file, sha256, expectedSize, cached, actualSize, path, error }`,
 where `error` is `null` or one of `MP_MODEL_MISSING` / `MP_MODEL_CORRUPT`.
@@ -141,7 +144,7 @@ values below.
 | `MP_NOT_INITIALIZED` | frozen | guest | `init()` has not been called (or the Rust side has no cache dir yet). |
 | `MP_INIT_FAILED` | frozen | guest | The WASM runtime could not be loaded, or the `init` IPC call failed. |
 | `MP_MODEL_MISSING` | frozen | Rust | The model is not in the local cache. |
-| `MP_MODEL_CORRUPT` | frozen | Rust | A locally cached file failed the size/SHA256 check — nothing is treated as cached. `ensureModel` removes it and re-downloads when downloads are allowed. |
+| `MP_MODEL_CORRUPT` | frozen | Rust | A locally cached file failed the size/SHA256 check, or an `importModel` source file's size/SHA256 does not match the manifest — nothing is treated as cached and a failed import writes nothing. `ensureModel` removes it and re-downloads when downloads are allowed. |
 | `MP_MODEL_DOWNLOAD_FAILED` | frozen | Rust | Every download source failed, including downloaded bytes that failed SHA256 verification. |
 | `MP_DOWNLOAD_NOT_ALLOWED` | frozen | guest | The download was refused: add `mediapipe:allow-download` or pre-place the file. |
 | `MP_UNKNOWN_MODEL` | frozen | Rust | The model name is not in the manifest (`hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector`, `face_landmarker`). |
@@ -149,10 +152,10 @@ values below.
 | `MP_TASK_CLOSED` | frozen | guest | The task was closed. |
 | `MP_STREAM_NOT_RUNNING` | frozen | guest | The task is not in VIDEO mode. |
 | `MP_STREAM_RUNNING` | frozen | guest | The task already has a stream / is streaming. |
-| `MP_INVALID_ARGUMENT` | frozen | guest | An option is invalid: a count (`numHands` / `numPoses` / `numFaces`, integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean flag (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), invalid stream options, or an already-aborted `signal`. |
+| `MP_INVALID_ARGUMENT` | frozen | guest | An option is invalid: a count (`numHands` / `numPoses` / `numFaces`, integers 1–8), `delegate`, any confidence threshold (0–1), a non-boolean flag (`warmup`, `cacheModelBytes`, `outputFaceBlendshapes`, `outputFacialTransformationMatrixes`), a `modelBytes` value that is not a non-empty `Uint8Array`, an empty/non-string `importModel` `sourcePath`, invalid stream options, or an already-aborted `signal`. |
 | `MP_ENGINE_INIT_FAILED` | frozen | guest | MediaPipe refused to create the task (both GPU and CPU failed). |
 | `MP_PERMISSION_DENIED` | frozen | guest | Tauri's own permission check rejected the command. |
-| `MP_IO` | frozen | Rust | A filesystem error. |
+| `MP_IO` | frozen | Rust | A filesystem error (including an unreadable `importModel` source file). |
 | `MP_UNKNOWN` | frozen | guest | Anything that could not be classified. |
 
 Only 6 of these 16 can originate in Rust (`MP_NOT_INITIALIZED`,
@@ -169,7 +172,7 @@ Source: `permissions/`. The capability prefix is `mediapipe:`.
 
 | Identifier | State | Grants |
 | --- | --- | --- |
-| `mediapipe:default` | frozen | `allow-init`, `allow-ensure-model`, `allow-read-model`, `allow-list-models`, `allow-remove-model` — i.e. everything **except** network access |
+| `mediapipe:default` | frozen | `allow-init`, `allow-ensure-model`, `allow-read-model`, `allow-list-models`, `allow-remove-model`, `allow-import-model` — i.e. everything **except** network access |
 
 ### Command permissions
 
@@ -185,6 +188,8 @@ Source: `permissions/`. The capability prefix is `mediapipe:`.
 | `mediapipe:deny-list-models` | frozen | denies `list_models` |
 | `mediapipe:allow-remove-model` | frozen | allows `remove_model` |
 | `mediapipe:deny-remove-model` | frozen | denies `remove_model` |
+| `mediapipe:allow-import-model` | frozen | allows `import_model` (included in `mediapipe:default`) |
+| `mediapipe:deny-import-model` | frozen | denies `import_model` |
 | `mediapipe:allow-download-model` | frozen | allows `download_model` (autogenerated name) |
 | `mediapipe:deny-download-model` | frozen | denies `download_model` (autogenerated name) |
 | `mediapipe:allow-download` | frozen | allows `download_model` — the semantic alias recommended in the docs |
@@ -208,7 +213,7 @@ them, and adding them later is allowed (they are not removals).
 
 | Not in 1.0 | Why |
 | --- | --- |
-| **Training / custom models** | The plugin ships five fixed, SHA256-pinned MediaPipe model bundles (`hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector`, `face_landmarker`). Custom or fine-tuned models cannot be loaded: `createTask()` only accepts a `ModelName`, and every cached file is verified against the pinned digest of the manifest. Bundling your own `.task` file is explicitly *not* supported in 1.0: there is no API to register a custom model or a model path. |
+| **Training / custom model catalog** | The plugin ships five fixed, SHA256-pinned MediaPipe model bundles (`hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector`, `face_landmarker`), and `createTask()` only accepts those five `ModelName` kinds. There is no API to register a new manifest/model name, train or convert models, or point at an arbitrary model path. Compatible custom `.task` bytes can still be loaded directly with `createTask(kind, { modelBytes })`; `importModel(name, sourcePath)` only imports files matching one of the five manifest digests. |
 | **Pose segmentation masks** | `pose_landmarker` runs with `outputSegmentationMasks: false` and the result mapper copies only landmarks/world landmarks; MediaPipe masks are WASM-owned resources and are not exposed in this release. |
 | **AI Edge LLM inference** | No LLM / prompt / text-generation surface exists. The plugin covers hand, gesture, pose and face MediaPipe vision tasks only. MediaPipe LLM Inference is not integrated and is not part of the 1.0 contract. |
 | **Non-Tauri web builds** | The plugin needs the Tauri IPC bridge (`plugin:mediapipe\|…`) and the Rust half for the model cache. In a plain web build use the official `@mediapipe/tasks-vision` package directly. |

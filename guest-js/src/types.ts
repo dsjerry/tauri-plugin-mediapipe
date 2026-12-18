@@ -213,6 +213,15 @@ export interface CreateTaskOptions {
    * rejects with `MP_INVALID_ARGUMENT`.
    */
   cacheModelBytes?: boolean;
+  /**
+   * Model bytes to use directly, skipping the `read_model` IPC call and the
+   * local disk cache. Useful for offline bundled models or custom `.task`
+   * files without writing them to the cache. Must be a non-empty `Uint8Array`
+   * and still requires the matching task `kind`; any other value rejects with
+   * `MP_INVALID_ARGUMENT`. When supplied it takes precedence over
+   * `cacheModelBytes` and is never stored in the in-memory model-byte cache.
+   */
+  modelBytes?: Uint8Array;
 }
 
 export interface Task<K extends ModelName = ModelName> {
@@ -259,6 +268,15 @@ export interface RemoveModelResult {
   name: ModelName;
   removed: boolean;
   path: string;
+}
+
+/** Result of importing a locally bundled manifest model file into the cache. */
+export interface ImportResult {
+  name: ModelName;
+  /** Final path of the verified model file in the cache directory. */
+  path: string;
+  /** Size in bytes of the imported model. */
+  size: number;
 }
 
 export interface InitInfo {

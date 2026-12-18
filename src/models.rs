@@ -260,6 +260,30 @@ fn size_mismatch(info: &ModelInfo, actual: u64) -> MpError {
     )
 }
 
+fn import_size_mismatch(info: &ModelInfo, source: &Path, actual: u64) -> MpError {
+    MpError::new(
+        MODEL_CORRUPT,
+        format!(
+            "import source {} is {actual} bytes, expected {} for {}; copy the matching model file",
+            source.display(),
+            info.size,
+            info.name
+        ),
+    )
+}
+
+fn import_digest_mismatch(info: &ModelInfo, source: &Path, digest: &str) -> MpError {
+    MpError::new(
+        MODEL_CORRUPT,
+        format!(
+            "import source {} has sha256 {digest}, expected {} for {}; copy the matching model file",
+            source.display(),
+            info.sha256,
+            info.name
+        ),
+    )
+}
+
 fn check_digest(digest: &str, info: &ModelInfo) -> MpResult<()> {
     if digest == info.sha256 {
         Ok(())
@@ -566,6 +590,29 @@ pub fn remove_cached(models_dir: &Path, info: &ModelInfo) -> MpResult<bool> {
     Ok(removed)
 }
 
+/// Imports a locally bundled model file into the cache after verifying its
+/// size and SHA256 against the manifest. Nothing is written unless both checks
+/// pass, and a previously cached valid file is left untouched on failure.
+pub fn import_into(models_dir: &Path, info: &ModelInfo, source: &Path) -> MpResult<PathBuf> {
+    let meta = fs::metadata(source)
+        .map_err(|e| MpError::io(format!("read import source {}: {e}", source.display())))?;
+    if meta.len() != info.size {
+        return Err(import_size_mismatch(info, source, meta.len()));
+    }
+    let bytes = fs::read(source)
+        .map_err(|e| MpError::io(format!("read import source {}: {e}", source.display())))?;
+    if bytes.len() as u64 != info.size {
+        return Err(import_size_mismatch(info, source, bytes.len() as u64));
+    }
+    let digest = hex(&Sha256::digest(&bytes));
+    if digest != info.sha256 {
+        return Err(import_digest_mismatch(info, source, &digest));
+    }
+    let path = local_path(models_dir, info);
+    write_atomic(&path, &bytes)?;
+    Ok(path)
+}
+
 /// Local-only resolution: cached file → Ok; missing → MODEL_MISSING; bad hash → MODEL_CORRUPT.
 pub fn resolve_local(models_dir: &Path, info: &ModelInfo) -> MpResult<PathBuf> {
     let path = local_path(models_dir, info);
@@ -726,7 +773,8 @@ mod tests {
     fn official_urls_are_version_pinned() {
         for info in MODELS {
             assert!(
-                info.official_url.starts_with("https://storage.googleapis.com/mediapipe-models/"),
+                info.official_url
+                    .starts_with("https://storage.googleapis.com/mediapipe-models/"),
                 "{}: {}",
                 info.name,
                 info.official_url
@@ -1171,6 +1219,82 @@ mod tests {
     fn hex_matches_known_vectors() {
         assert_eq!(hex(&[]), "");
         assert_eq!(hex(&[0x00, 0x0f, 0x10, 0xff]), "000f10ff");
+    }
+
+    #[test]
+    fn import_into_verifies_and_caches_source() {
+        let dir = temp_dir("import");
+        let src_dir = temp_dir("import-src");
+        let info = info_for(b"hello");
+        let source = src_dir.join("bundled.task");
+        fs::write(&source, b"hello").unwrap();
+
+        let path = import_into(&dir, &info, &source).unwrap();
+        assert_eq!(path, local_path(&dir, &info));
+        assert_eq!(fs::read(&path).unwrap(), b"hello");
+        assert!(verify_file(&path, &info).is_ok());
+        assert_eq!(read_verified(&dir, &info).unwrap(), b"hello");
+        let stamp = file_stamp(&path).unwrap().unwrap();
+        assert!(cache_get(&path, info.sha256, info.size, stamp));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&src_dir);
+    }
+
+    #[test]
+    fn import_into_rejects_wrong_size_without_touching_cache() {
+        let dir = temp_dir("import-size");
+        let src_dir = temp_dir("import-size-src");
+        let info = info_for(b"hello");
+        let source = src_dir.join("short.task");
+        fs::write(&source, b"hi").unwrap();
+
+        let err = import_into(&dir, &info, &source).unwrap_err();
+        assert_eq!(err.code, MODEL_CORRUPT);
+        assert!(err.message.contains("import source"), "{}", err.message);
+        assert!(err.message.contains("short.task"), "{}", err.message);
+        assert!(!local_path(&dir, &info).exists());
+        assert_eq!(resolve_local(&dir, &info).unwrap_err().code, MODEL_MISSING);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&src_dir);
+    }
+
+    #[test]
+    fn import_into_rejects_wrong_hash_without_touching_existing_cache() {
+        let dir = temp_dir("import-hash");
+        let src_dir = temp_dir("import-hash-src");
+        let info = info_for(b"hello");
+        let source = src_dir.join("bad.task");
+        fs::write(&source, b"world").unwrap();
+
+        // A fresh cache stays empty after a failed import.
+        let err = import_into(&dir, &info, &source).unwrap_err();
+        assert_eq!(err.code, MODEL_CORRUPT);
+        assert!(err.message.contains("import source"), "{}", err.message);
+        assert!(err.message.contains("sha256"), "{}", err.message);
+        assert!(!local_path(&dir, &info).exists());
+
+        // An existing verified cache is not overwritten by a failed import.
+        let cached = local_path(&dir, &info);
+        write_atomic(&cached, b"hello").unwrap();
+        let err = import_into(&dir, &info, &source).unwrap_err();
+        assert_eq!(err.code, MODEL_CORRUPT);
+        assert_eq!(fs::read(&cached).unwrap(), b"hello");
+        assert!(verify_file(&cached, &info).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&src_dir);
+    }
+
+    #[test]
+    fn import_into_reports_missing_source_as_io() {
+        let dir = temp_dir("import-missing");
+        let info = info_for(b"hello");
+        let source = dir.join("does-not-exist.task");
+
+        let err = import_into(&dir, &info, &source).unwrap_err();
+        assert_eq!(err.code, crate::error::IO);
+        assert!(err.message.contains("import source"), "{}", err.message);
+        assert!(!local_path(&dir, &info).exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

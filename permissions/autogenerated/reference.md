@@ -9,6 +9,7 @@ Default permissions for tauri-plugin-mediapipe: everything except network access
 - `allow-read-model`
 - `allow-list-models`
 - `allow-remove-model`
+- `allow-import-model`
 
 ## Permission Table
 
@@ -67,6 +68,32 @@ Enables the ensure_model command without any pre-configured scope.
 <td>
 
 Denies the ensure_model command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`mediapipe:allow-import-model`
+
+</td>
+<td>
+
+Enables the import_model command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`mediapipe:deny-import-model`
+
+</td>
+<td>
+
+Denies the import_model command without any pre-configured scope.
 
 </td>
 </tr>
