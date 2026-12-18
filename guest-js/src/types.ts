@@ -1,7 +1,12 @@
 import type { ErrorCode } from "./errors.js";
 
-/** Models shipped by this plugin in v1. */
-export type ModelName = "hand_landmarker" | "gesture_recognizer";
+/** Models in the plugin manifest. */
+export type ModelName =
+  | "hand_landmarker"
+  | "gesture_recognizer"
+  | "pose_landmarker"
+  | "face_detector"
+  | "face_landmarker";
 /** `GPU` uses WebGL; `CPU` uses the WASM path. GPU falls back to CPU automatically. */
 export type Delegate = "GPU" | "CPU";
 
@@ -9,6 +14,14 @@ export interface Landmark {
   x: number;
   y: number;
   z: number;
+  /**
+   * Likelihood of the landmark being visible in the image, when the task
+   * produces it (pose and face landmark tasks). Hand results omit this key
+   * when MediaPipe does not provide it.
+   */
+  visibility?: number;
+  /** Likelihood of the landmark being present, when MediaPipe produces it (pose tasks). */
+  presence?: number;
 }
 
 /** One detected hand. `landmarks` are normalized to [0, 1] over the input frame. */
@@ -38,7 +51,87 @@ export interface GestureResult extends HandResult {
   gestures: Gesture[];
 }
 
-export type ResultFor<K extends ModelName> = K extends "hand_landmarker" ? HandResult : GestureResult;
+/** One detected pose: 33 normalized landmarks plus 33 world landmarks. */
+export interface Pose {
+  landmarks: Landmark[];
+  worldLandmarks: Landmark[];
+}
+
+export interface PoseResult {
+  poses: Pose[];
+}
+
+/** Pixel-space bounding box copied from MediaPipe's detection result. */
+export interface BoundingBox {
+  originX: number;
+  originY: number;
+  width: number;
+  height: number;
+  /** Clockwise rotation in degrees, present when MediaPipe reports it. */
+  angle?: number;
+}
+
+/** One classification category (face detector, and future detection/classifier tasks). */
+export interface Category {
+  index: number;
+  categoryName: string;
+  /** Present when MediaPipe provides a non-empty translated display name. */
+  displayName?: string;
+  score: number;
+}
+
+/** One detected object (face detector). */
+export interface Detection {
+  boundingBox: BoundingBox;
+  categories: Category[];
+  /**
+   * Normalized keypoints (e.g. eyes, ears, mouth for the face detector).
+   * MediaPipe keypoints are 2D, so `z` is `0`; `visibility`/`presence` are
+   * kept when present.
+   */
+  keypoints: Landmark[];
+}
+
+export interface DetectionResult {
+  detections: Detection[];
+}
+
+/** One blendshape score (e.g. `jawOpen`). */
+export interface Blendshape {
+  categoryName: string;
+  score: number;
+  index: number;
+}
+
+/** One detected face. */
+export interface Face {
+  /** 478 normalized landmarks. */
+  landmarks: Landmark[];
+  /** 52 blendshapes; omitted when `outputFaceBlendshapes` is `false`. */
+  blendshapes?: Blendshape[];
+  /**
+   * 16 numbers copied verbatim from MediaPipe's `Matrix.data` (4×4 flattened in
+   * MediaPipe's own order; not transposed or reordered). Omitted when
+   * `outputFacialTransformationMatrixes` is `false`.
+   */
+  transformationMatrix?: number[];
+}
+
+export interface FaceResult {
+  faces: Face[];
+}
+
+export type ResultFor<K extends ModelName> = K extends "hand_landmarker"
+  ? HandResult
+  : K extends "gesture_recognizer"
+    ? GestureResult
+    : K extends "pose_landmarker"
+      ? PoseResult
+      : K extends "face_detector"
+        ? DetectionResult
+        : K extends "face_landmarker"
+          ? FaceResult
+          : never;
 
 export type FrameSource =
   | HTMLVideoElement
@@ -49,17 +142,64 @@ export type FrameSource =
   | ImageData
   | VideoFrame;
 
+/**
+ * Options for `createTask`. Options apply per task kind; valid options that a
+ * kind does not use are ignored (documented below). Any supplied option with
+ * an invalid type or range rejects with `MP_INVALID_ARGUMENT`.
+ */
 export interface CreateTaskOptions {
-  /** Max hands tracked per frame, 1–8. Default 1 for gesture, 2 for landmarks. */
-  numHands?: number;
   /** Default `"GPU"`. */
   delegate?: Delegate;
-  /** Minimum hand-detection confidence (0–1). MediaPipe default is 0.5. */
-  minHandDetectionConfidence?: number;
-  /** Minimum hand-presence confidence (0–1). MediaPipe default is 0.5. */
-  minHandPresenceConfidence?: number;
-  /** Minimum tracking confidence for VIDEO mode (0–1). MediaPipe default is 0.5. */
+  /**
+   * Minimum tracking confidence for VIDEO mode (0–1, MediaPipe default 0.5).
+   * Used by hand, gesture, pose and face-landmarker tasks.
+   */
   minTrackingConfidence?: number;
+  /**
+   * Max hands tracked per frame, integer 1–8. Used by `hand_landmarker`
+   * (default 2) and `gesture_recognizer` (default 1).
+   */
+  numHands?: number;
+  /** Minimum hand-detection confidence (0–1). Used by hand/gesture tasks. */
+  minHandDetectionConfidence?: number;
+  /** Minimum hand-presence confidence (0–1). Used by hand/gesture tasks. */
+  minHandPresenceConfidence?: number;
+  /**
+   * Max poses tracked per frame, integer 1–8. Default 1. Used by
+   * `pose_landmarker`.
+   */
+  numPoses?: number;
+  /** Minimum pose-detection confidence (0–1). Used by `pose_landmarker`. */
+  minPoseDetectionConfidence?: number;
+  /** Minimum pose-presence confidence (0–1). Used by `pose_landmarker`. */
+  minPosePresenceConfidence?: number;
+  /**
+   * Minimum face-detection confidence (0–1). Used by `face_detector`
+   * (mapped to MediaPipe `minDetectionConfidence`) and `face_landmarker`.
+   */
+  minFaceDetectionConfidence?: number;
+  /**
+   * NMS overlap threshold for faces (0–1). Used by `face_detector` (mapped to
+   * MediaPipe `minSuppressionThreshold`).
+   */
+  minFaceSuppressionThreshold?: number;
+  /**
+   * Max faces detected per frame, integer 1–8. Default 1. Used by
+   * `face_landmarker`.
+   */
+  numFaces?: number;
+  /** Minimum face-presence confidence (0–1). Used by `face_landmarker`. */
+  minFacePresenceConfidence?: number;
+  /**
+   * Whether `face_landmarker` returns blendshapes. Default `true`; `false`
+   * omits `Face.blendshapes` from results.
+   */
+  outputFaceBlendshapes?: boolean;
+  /**
+   * Whether `face_landmarker` returns a 4×4 facial transformation matrix per
+   * face. Default `true`; `false` omits `Face.transformationMatrix`.
+   */
+  outputFacialTransformationMatrixes?: boolean;
   /**
    * Run one dummy frame after creation so the first real frame is fast.
    * GPU delegate compiles shaders here (~7 s cold on first app launch, ~150 ms afterwards).
@@ -68,9 +208,9 @@ export interface CreateTaskOptions {
   warmup?: boolean;
   /**
    * Keep the model bytes in memory after the first load so later tasks of the
-   * same model skip the IPC read (~8 MB per model). Default `true`; set `false`
-   * to save memory when creating tasks of many models. Must be a boolean; any
-   * other value rejects with `MP_INVALID_ARGUMENT`.
+   * same model skip the IPC read. Default `true`; set `false` to save memory
+   * when creating tasks of many models. Must be a boolean; any other value
+   * rejects with `MP_INVALID_ARGUMENT`.
    */
   cacheModelBytes?: boolean;
 }
@@ -79,7 +219,7 @@ export interface Task<K extends ModelName = ModelName> {
   readonly id: string;
   readonly kind: K;
   readonly delegate: Delegate;
-  /** Hands the task was created to track. */
+  /** Hands the task was created to track; `0` for tasks that do not track hands (pose/face). */
   readonly numHands: number;
   /** Time the warm-up frame took, 0 when skipped. */
   readonly warmupMs: number;

@@ -10,7 +10,27 @@
  * It is checked with `tsc --noEmit` (see `guest-js/test/types/tsconfig.json`);
  * it is never bundled and never executed.
  */
-import { ErrorCodes, MediaPipeError, type ErrorCode, type FrameSource, type StartStreamOptions } from "../../dist/index.js";
+import {
+  ErrorCodes,
+  MediaPipeError,
+  type Blendshape,
+  type BoundingBox,
+  type Category,
+  type CreateTaskOptions,
+  type Detection,
+  type DetectionResult,
+  type ErrorCode,
+  type Face,
+  type FaceResult,
+  type FrameSource,
+  type Landmark,
+  type ModelName,
+  type Pose,
+  type PoseResult,
+  type ResultFor,
+  type StartStreamOptions,
+  type Task,
+} from "../../dist/index.js";
 
 /** `ErrorCode` must be importable from the package root. */
 const code: ErrorCode = ErrorCodes.IO;
@@ -28,6 +48,73 @@ type _FrameSourceHasImageData = Assert<Extract<FrameSource, ImageData> extends I
 type _FrameSourceHasVideoFrame = Assert<Extract<FrameSource, VideoFrame> extends VideoFrame ? true : false>;
 type _ErrorHasOptionalCause = Assert<IsEqual<MediaPipeError["cause"], unknown>>;
 
+/** The model-name union covers all five manifest models. */
+type _ModelNameUnion = Assert<
+  IsEqual<
+    ModelName,
+    "hand_landmarker" | "gesture_recognizer" | "pose_landmarker" | "face_detector" | "face_landmarker"
+  >
+>;
+
+/** ResultFor maps each kind to its result type. */
+type _ResultForHand = Assert<IsEqual<ResultFor<"hand_landmarker">, import("../../dist/index.js").HandResult>>;
+type _ResultForGesture = Assert<IsEqual<ResultFor<"gesture_recognizer">, import("../../dist/index.js").GestureResult>>;
+type _ResultForPose = Assert<IsEqual<ResultFor<"pose_landmarker">, PoseResult>>;
+type _ResultForFaceDetector = Assert<IsEqual<ResultFor<"face_detector">, DetectionResult>>;
+type _ResultForFaceLandmarker = Assert<IsEqual<ResultFor<"face_landmarker">, FaceResult>>;
+
+/** New optional landmark fields stay optional. */
+type _LandmarkVisibilityOptional = Assert<IsEqual<Landmark["visibility"], number | undefined>>;
+type _LandmarkPresenceOptional = Assert<IsEqual<Landmark["presence"], number | undefined>>;
+
+/** New result shapes. */
+type _PoseShape = Assert<
+  IsEqual<Pose["landmarks"], Landmark[]> & IsEqual<Pose["worldLandmarks"], Landmark[]>
+>;
+type _PoseResultShape = Assert<IsEqual<PoseResult["poses"], Pose[]>>;
+type _BoundingBoxShape = Assert<
+  IsEqual<BoundingBox["originX"], number> &
+    IsEqual<BoundingBox["width"], number> &
+    IsEqual<BoundingBox["angle"], number | undefined>
+>;
+type _CategoryShape = Assert<
+  IsEqual<Category["index"], number> &
+    IsEqual<Category["categoryName"], string> &
+    IsEqual<Category["displayName"], string | undefined> &
+    IsEqual<Category["score"], number>
+>;
+type _DetectionShape = Assert<
+  IsEqual<Detection["boundingBox"], BoundingBox> &
+    IsEqual<Detection["categories"], Category[]> &
+    IsEqual<Detection["keypoints"], Landmark[]>
+>;
+type _DetectionResultShape = Assert<IsEqual<DetectionResult["detections"], Detection[]>>;
+type _BlendshapeShape = Assert<
+  IsEqual<Blendshape["categoryName"], string> &
+    IsEqual<Blendshape["score"], number> &
+    IsEqual<Blendshape["index"], number>
+>;
+type _FaceShape = Assert<
+  IsEqual<Face["landmarks"], Landmark[]> &
+    IsEqual<Face["blendshapes"], Blendshape[] | undefined> &
+    IsEqual<Face["transformationMatrix"], number[] | undefined>
+>;
+type _FaceResultShape = Assert<IsEqual<FaceResult["faces"], Face[]>>;
+
+/** New CreateTaskOptions fields exist and stay optional; Task shape is unchanged. */
+type _NewTaskOptions = Assert<
+  IsEqual<CreateTaskOptions["numPoses"], number | undefined> &
+    IsEqual<CreateTaskOptions["minPoseDetectionConfidence"], number | undefined> &
+    IsEqual<CreateTaskOptions["minPosePresenceConfidence"], number | undefined> &
+    IsEqual<CreateTaskOptions["numFaces"], number | undefined> &
+    IsEqual<CreateTaskOptions["minFaceDetectionConfidence"], number | undefined> &
+    IsEqual<CreateTaskOptions["minFacePresenceConfidence"], number | undefined> &
+    IsEqual<CreateTaskOptions["minFaceSuppressionThreshold"], number | undefined> &
+    IsEqual<CreateTaskOptions["outputFaceBlendshapes"], boolean | undefined> &
+    IsEqual<CreateTaskOptions["outputFacialTransformationMatrixes"], boolean | undefined>
+>;
+type _TaskNumHandsUnchanged = Assert<IsEqual<Task["numHands"], number>>;
+
 export { code };
 export type {
   ErrorCode,
@@ -37,4 +124,23 @@ export type {
   _FrameSourceHasImageData,
   _FrameSourceHasVideoFrame,
   _ErrorHasOptionalCause,
+  _ModelNameUnion,
+  _ResultForHand,
+  _ResultForGesture,
+  _ResultForPose,
+  _ResultForFaceDetector,
+  _ResultForFaceLandmarker,
+  _LandmarkVisibilityOptional,
+  _LandmarkPresenceOptional,
+  _PoseShape,
+  _PoseResultShape,
+  _BoundingBoxShape,
+  _CategoryShape,
+  _DetectionShape,
+  _DetectionResultShape,
+  _BlendshapeShape,
+  _FaceShape,
+  _FaceResultShape,
+  _NewTaskOptions,
+  _TaskNumHandsUnchanged,
 };

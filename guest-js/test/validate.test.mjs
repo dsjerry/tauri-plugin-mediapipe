@@ -3,11 +3,16 @@ import assert from "node:assert/strict";
 
 import { ErrorCodes } from "../dist/errors.js";
 import {
+  MAX_NUM_FACES,
   MAX_NUM_HANDS,
+  MAX_NUM_POSES,
   MODEL_NAMES,
   assertModelName,
   assertOnResult,
+  checkBoolean,
   checkUnitInterval,
+  normalizeBoolean,
+  normalizeCount,
   normalizeCreateTaskOptions,
   normalizeDelegate,
   normalizeNumHands,
@@ -21,9 +26,16 @@ function assertCode(fn, code) {
   });
 }
 
-test("assertModelName accepts known models and rejects everything else", () => {
+test("assertModelName accepts all five manifest models and rejects everything else", () => {
+  assert.deepEqual([...MODEL_NAMES], [
+    "hand_landmarker",
+    "gesture_recognizer",
+    "pose_landmarker",
+    "face_detector",
+    "face_landmarker",
+  ]);
   for (const name of MODEL_NAMES) assert.doesNotThrow(() => assertModelName(name));
-  for (const bad of ["face_detector", "", null, undefined, 42, {}]) {
+  for (const bad of ["object_detector", "", null, undefined, 42, {}]) {
     assertCode(() => assertModelName(bad), ErrorCodes.UNKNOWN_MODEL);
   }
 });
@@ -43,6 +55,72 @@ test("normalizeCreateTaskOptions rejects non-objects and non-boolean flags", () 
   }
   assertCode(() => normalizeCreateTaskOptions({ warmup: "false" }), ErrorCodes.INVALID_ARGUMENT);
   assertCode(() => normalizeCreateTaskOptions({ cacheModelBytes: 0 }), ErrorCodes.INVALID_ARGUMENT);
+  assertCode(() => normalizeCreateTaskOptions({ outputFaceBlendshapes: "true" }), ErrorCodes.INVALID_ARGUMENT);
+  assertCode(
+    () => normalizeCreateTaskOptions({ outputFacialTransformationMatrixes: 1 }),
+    ErrorCodes.INVALID_ARGUMENT,
+  );
+});
+
+test("normalizeCreateTaskOptions validates every documented count and threshold range", () => {
+  assert.doesNotThrow(() =>
+    normalizeCreateTaskOptions({
+      numHands: 1,
+      numPoses: 8,
+      numFaces: 8,
+      minHandDetectionConfidence: 0,
+      minHandPresenceConfidence: 1,
+      minPoseDetectionConfidence: 0.5,
+      minPosePresenceConfidence: 0.5,
+      minFaceDetectionConfidence: 0.5,
+      minFacePresenceConfidence: 0.5,
+      minFaceSuppressionThreshold: 0.3,
+      minTrackingConfidence: 0.5,
+      outputFaceBlendshapes: false,
+      outputFacialTransformationMatrixes: false,
+    }),
+  );
+  for (const bad of [0, 9, 1.5, "1", NaN]) {
+    assertCode(() => normalizeCreateTaskOptions({ numHands: bad }), ErrorCodes.INVALID_ARGUMENT);
+    assertCode(() => normalizeCreateTaskOptions({ numPoses: bad }), ErrorCodes.INVALID_ARGUMENT);
+    assertCode(() => normalizeCreateTaskOptions({ numFaces: bad }), ErrorCodes.INVALID_ARGUMENT);
+  }
+  for (const field of [
+    "minHandDetectionConfidence",
+    "minHandPresenceConfidence",
+    "minPoseDetectionConfidence",
+    "minPosePresenceConfidence",
+    "minFaceDetectionConfidence",
+    "minFacePresenceConfidence",
+    "minFaceSuppressionThreshold",
+    "minTrackingConfidence",
+  ]) {
+    assertCode(() => normalizeCreateTaskOptions({ [field]: -0.1 }), ErrorCodes.INVALID_ARGUMENT);
+    assertCode(() => normalizeCreateTaskOptions({ [field]: 1.1 }), ErrorCodes.INVALID_ARGUMENT);
+  }
+  assertCode(() => normalizeCreateTaskOptions({ delegate: "NPU" }), ErrorCodes.INVALID_ARGUMENT);
+});
+
+test("normalizeCount enforces 1..max and fills in defaults", () => {
+  assert.equal(MAX_NUM_HANDS, 8);
+  assert.equal(MAX_NUM_POSES, 8);
+  assert.equal(MAX_NUM_FACES, 8);
+  assert.equal(normalizeCount("numPoses", undefined, 1, MAX_NUM_POSES), 1);
+  assert.equal(normalizeCount("numFaces", 3, 1, MAX_NUM_FACES), 3);
+  for (const bad of [0, -1, 1.5, 9, "2", null, NaN]) {
+    assertCode(() => normalizeCount("numPoses", bad, 1, MAX_NUM_POSES), ErrorCodes.INVALID_ARGUMENT);
+  }
+});
+
+test("checkBoolean and normalizeBoolean require booleans", () => {
+  assert.doesNotThrow(() => checkBoolean("flag", undefined));
+  assert.doesNotThrow(() => checkBoolean("flag", true));
+  for (const bad of ["true", 0, null, {}]) {
+    assertCode(() => checkBoolean("flag", bad), ErrorCodes.INVALID_ARGUMENT);
+  }
+  assert.equal(normalizeBoolean("flag", undefined, true), true);
+  assert.equal(normalizeBoolean("flag", false, true), false);
+  assertCode(() => normalizeBoolean("flag", "false", true), ErrorCodes.INVALID_ARGUMENT);
 });
 
 test("normalizeNumHands applies model defaults and caps at 8", () => {

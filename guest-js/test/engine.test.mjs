@@ -56,8 +56,7 @@ function fakeEntry(overrides = {}) {
     kind: "hand_landmarker",
     task,
     mode: "IMAGE",
-    delegate: "CPU",
-    numHands: 1,
+    config: { delegate: "CPU", numHands: 1 },
     closed: false,
     lastTs: 0,
     queue: createSerialQueue(),
@@ -65,6 +64,51 @@ function fakeEntry(overrides = {}) {
     ...overrides,
   };
   return { entry, calls };
+}
+
+function makeEntry(kind, task, overrides = {}) {
+  return {
+    id: `${kind}-fake`,
+    kind,
+    task,
+    mode: "IMAGE",
+    config: { delegate: "CPU", numHands: 0 },
+    closed: false,
+    lastTs: 0,
+    queue: createSerialQueue(),
+    closePromise: null,
+    ...overrides,
+  };
+}
+
+function fakeTask(handlers = {}) {
+  const calls = { detect: [], detectForVideo: [], recognize: [], recognizeForVideo: [], setOptions: [] };
+  const task = {
+    detect(frame) {
+      calls.detect.push(frame);
+      return handlers.detect ? handlers.detect(frame) : { landmarks: [] };
+    },
+    detectForVideo(frame, ts) {
+      calls.detectForVideo.push(ts);
+      return handlers.detectForVideo ? handlers.detectForVideo(frame, ts) : { landmarks: [] };
+    },
+    recognize(frame) {
+      calls.recognize.push(frame);
+      return handlers.recognize ? handlers.recognize(frame) : { landmarks: [], gestures: [] };
+    },
+    recognizeForVideo(frame, ts) {
+      calls.recognizeForVideo.push(ts);
+      return handlers.recognizeForVideo
+        ? handlers.recognizeForVideo(frame, ts)
+        : { landmarks: [], gestures: [] };
+    },
+    setOptions(options) {
+      calls.setOptions.push(options);
+      return Promise.resolve();
+    },
+    close() {},
+  };
+  return { task, calls };
 }
 
 test("engine entry points reject unknown model names before touching IPC", async () => {
@@ -161,6 +205,127 @@ test("closeEntry serializes task.close behind an in-flight mode switch", async (
   await closing;
   assert.equal(calls.close, 1);
   assert.equal(calls.detect.length, 0);
+});
+
+test("detectOnce dispatches pose tasks to the PoseLandmarker adapter and maps the result", async () => {
+  const { task, calls } = fakeTask({
+    detect: () => ({
+      landmarks: [[{ x: 0.1, y: 0.2, z: 0.3, visibility: 0.95, presence: 0.8 }]],
+      worldLandmarks: [[{ x: 0.4, y: 0.5, z: 0.6 }]],
+    }),
+  });
+  const entry = makeEntry("pose_landmarker", task);
+  const result = await detectOnce(entry, "pose-frame");
+  assert.deepEqual(calls.detect, ["pose-frame"]);
+  assert.deepEqual(result, {
+    poses: [
+      {
+        landmarks: [{ x: 0.1, y: 0.2, z: 0.3, visibility: 0.95, presence: 0.8 }],
+        worldLandmarks: [{ x: 0.4, y: 0.5, z: 0.6 }],
+      },
+    ],
+  });
+});
+
+test("detectOnce dispatches face_detector tasks to the FaceDetector adapter", async () => {
+  const { task, calls } = fakeTask({
+    detect: () => ({
+      detections: [
+        {
+          boundingBox: { originX: 1, originY: 2, width: 3, height: 4, angle: 0 },
+          categories: [{ index: 0, categoryName: "face", score: 0.99 }],
+          keypoints: [{ x: 0.1, y: 0.2 }],
+        },
+      ],
+    }),
+  });
+  const entry = makeEntry("face_detector", task);
+  const result = await detectOnce(entry, "face-frame");
+  assert.deepEqual(calls.detect, ["face-frame"]);
+  assert.deepEqual(result, {
+    detections: [
+      {
+        boundingBox: { originX: 1, originY: 2, width: 3, height: 4, angle: 0 },
+        categories: [{ index: 0, categoryName: "face", score: 0.99 }],
+        keypoints: [{ x: 0.1, y: 0.2, z: 0 }],
+      },
+    ],
+  });
+});
+
+test("detectOnce dispatches face_landmarker tasks to the FaceLandmarker adapter", async () => {
+  const matrix = Array.from({ length: 16 }, (_, i) => i);
+  const { task, calls } = fakeTask({
+    detect: () => ({
+      faceLandmarks: [[{ x: 0.1, y: 0.2, z: 0.3, visibility: 0.9 }]],
+      faceBlendshapes: [
+        { categories: [{ index: 0, categoryName: "jawOpen", score: 0.5 }] },
+      ],
+      facialTransformationMatrixes: [{ rows: 4, columns: 4, data: matrix }],
+    }),
+  });
+  const entry = makeEntry("face_landmarker", task);
+  const result = await detectOnce(entry, "face-landmark-frame");
+  assert.deepEqual(calls.detect, ["face-landmark-frame"]);
+  assert.deepEqual(result, {
+    faces: [
+      {
+        landmarks: [{ x: 0.1, y: 0.2, z: 0.3, visibility: 0.9 }],
+        blendshapes: [{ index: 0, categoryName: "jawOpen", score: 0.5 }],
+        transformationMatrix: matrix,
+      },
+    ],
+  });
+});
+
+test("detectVideo dispatches every task kind to its own adapter method", () => {
+  const poseTask = fakeTask({
+    detectForVideo: () => ({ landmarks: [[{ x: 0, y: 0, z: 0, visibility: 0.5 }]], worldLandmarks: [[]] }),
+  });
+  const poseResult = detectVideo(makeEntry("pose_landmarker", poseTask.task, { mode: "VIDEO" }), "f", 10);
+  assert.deepEqual(poseResult, {
+    poses: [{ landmarks: [{ x: 0, y: 0, z: 0, visibility: 0.5 }], worldLandmarks: [] }],
+  });
+  assert.deepEqual(poseTask.calls.detectForVideo, [10]);
+
+  const detectorTask = fakeTask({ detectForVideo: () => ({ detections: [] }) });
+  assert.deepEqual(
+    detectVideo(makeEntry("face_detector", detectorTask.task, { mode: "VIDEO" }), "f", 11),
+    { detections: [] },
+  );
+  assert.deepEqual(detectorTask.calls.detectForVideo, [11]);
+
+  const faceTask = fakeTask({ detectForVideo: () => ({ faceLandmarks: [], faceBlendshapes: [], facialTransformationMatrixes: [] }) });
+  assert.deepEqual(
+    detectVideo(makeEntry("face_landmarker", faceTask.task, { mode: "VIDEO" }), "f", 12),
+    { faces: [] },
+  );
+  assert.deepEqual(faceTask.calls.detectForVideo, [12]);
+
+  const gestureTask = fakeTask({ recognizeForVideo: () => ({ landmarks: [], gestures: [] }) });
+  assert.deepEqual(
+    detectVideo(makeEntry("gesture_recognizer", gestureTask.task, { mode: "VIDEO" }), "f", 13),
+    { hands: [], gestures: [] },
+  );
+  assert.deepEqual(gestureTask.calls.recognizeForVideo, [13]);
+});
+
+test("detectOnce switches a new-kind task from VIDEO to IMAGE through its adapter", async () => {
+  const { task, calls } = fakeTask({ detect: () => ({ detections: [] }) });
+  const entry = makeEntry("face_detector", task, { mode: "VIDEO" });
+  assert.deepEqual(await detectOnce(entry, "frame"), { detections: [] });
+  assert.deepEqual(calls.setOptions, [{ runningMode: "IMAGE" }]);
+  assert.equal(entry.mode, "IMAGE");
+});
+
+test("unknown task kinds are still rejected explicitly by detectOnce/detectVideo", async () => {
+  const { task } = fakeTask();
+  const entry = makeEntry("object_detector", task);
+  await assertCode(detectOnce(entry, "frame"), "MP_UNKNOWN_MODEL");
+  assert.throws(
+    () => detectVideo({ ...entry, mode: "VIDEO" }, "frame", 1),
+    (err) => err.code === "MP_UNKNOWN_MODEL",
+  );
 });
 
 test("closeEntry is idempotent and getEntry reports MP_TASK_CLOSED until engine reset", async () => {
