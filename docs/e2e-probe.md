@@ -26,8 +26,12 @@ the order a real app would use it and asserts on the results:
 | `create_task` | `createTask("hand_landmarker", …)` | the task is created, the delegate is the requested one, the warm-up frame runs |
 | `static` | 11 frames of `public/hand.jpg` (plus a 720×480 re-render) | exactly **21 landmarks**, at least **one hand**, normalized x/y coordinates inside the frame margin (-0.2…1.2) with finite z, `handednessScore` in 0…1, and the per-frame latency is inside the profile's budget |
 | `stream` | `startStream()` over a `<video>` fed by `canvas.captureStream()` (no camera needed) | the stream delivers frames with a hand in them, **both halves** of the soak are inside the profile's fps budget (`min(fpsFirstHalf, fpsSecondHalf)`), `stopStream()` returns `true` and **no frame arrives after the stop**, `processFrame()` while streaming is rejected with `MP_STREAM_RUNNING`, a second stream is rejected with `MP_STREAM_RUNNING` |
+| `stream_controls` | restarts a stream on the same live hand task using the `stream` phase's canvas as source, then `streamStats()`, `pauseStream()` / `resumeStream()`, `setStreamSource()` (second 640×480 canvas with the hand image), `stopStream()`, `streamFrames(task, src, { maxFps: 30 })` until 2 frames and `break`, plus a start/stop cleanup pass | stats are non-null with `frames > 0`, `paused === false`, `avgProcessingMs >= 0`; **no frame arrives while paused** and stats report `paused === true`; frames grow after resume and stats report `paused === false`; `setStreamSource` returns `true` and frames keep arriving; `streamFrames` yields ≥ 2 valid frames (`hands` array, finite `timestampMs`, increasing `frameIndex`, `processingMs >= 0`) and `break` stops/unregisters the stream (`stopStream() === false` afterwards) |
+| `live_update` | `updateTask(task, { minHandDetectionConfidence: 0.3 })` on the live hand task, then `processFrame()` on the hand image, then two invalid updates (`numHands: 99`, `delegate: "CPU"` cast) | the valid update succeeds and at least one hand is still detected; both invalid updates reject with `MP_INVALID_ARGUMENT`; `task.numHands` is unchanged |
 | `gesture` | `ensureModel("gesture_recognizer")`, a second task next to the first one | a gesture is recognised (non-empty `categoryName`, score in (0, 1]), the hand task still answers while the gesture task is alive, the gesture task still answers afterwards |
-| `lifecycle` | unknown model, `closeTask()`, `processFrame()` on a closed task, `startStream()` on a closed task, `dispose()` | the exact error codes `MP_UNKNOWN_MODEL` / `MP_TASK_CLOSED` / `MP_TASK_CLOSED` / `MP_TASK_CLOSED` |
+| `extra_models` | `ensureModel()` for `pose_landmarker`, `face_detector` and `face_landmarker`; `listModels()`; `importModel("face_detector", <cached face_detector path>)`; `listModels()` again | all 5 manifest models are `cached` before and after the import; `importModel` returns `name === "face_detector"`, `size === 229746` and a non-empty `path` |
+| `extra_tasks` | `createTask()` + one `processFrame()` + `closeTask()` each for `pose_landmarker` (`numPoses: 1`), `face_detector` (`minFaceDetectionConfidence: 0.5`) and `face_landmarker` (`numFaces: 1`); a `face_detector` task built from `modelBytes` read via `read_model`; an empty `modelBytes: new Uint8Array(0)` | each task uses the requested delegate (or a valid `GPU`/`CPU` value when no delegate is forced); results are structurally valid (`poses` array with 33 landmarks per pose, `detections` array, `faces` array with 478 landmarks per face); the `modelBytes` task is created, detects with a `detections` array and closes; the empty `modelBytes` call rejects with `MP_INVALID_ARGUMENT` |
+| `lifecycle` | unknown model (`not_a_model_xyz`), `closeTask()`, `processFrame()` on a closed task, `updateTask()` on a closed task, `pauseStream()` / `resumeStream()` / `setStreamSource()` on a closed task, `startStream()` on a closed task, `streamStats()` (recorded, may be the last cached snapshot), `dispose()` | `MP_UNKNOWN_MODEL` / `MP_TASK_CLOSED` / `MP_TASK_CLOSED`; the three stream controls return `false`; `startStream()` rejects with `MP_TASK_CLOSED`; after `dispose()` `processFrame()` rejects with `MP_NOT_INITIALIZED` (the engine state is reset, so a later `init()` starts fresh) |
 
 The verdict is a single line:
 
@@ -217,6 +221,9 @@ The model files are the only runtime network dependency:
 |---|---|---|
 | `hand_landmarker` | `hand_landmarker.task` | 7 819 105 B |
 | `gesture_recognizer` | `gesture_recognizer.task` | 8 373 440 B |
+| `pose_landmarker` | `pose_landmarker_lite.task` | 5 777 746 B |
+| `face_detector` | `blaze_face_short_range.tflite` | 229 746 B |
+| `face_landmarker` | `face_landmarker.task` | 3 758 596 B |
 
 They are verified against a **pinned SHA256** from the plugin's manifest
 (`MODELS` in `src/models.rs`) before they are used, so a pre-placed file must be
@@ -233,9 +240,15 @@ example app (`identifier: com.dsjerry.hand-demo`) that is:
 | Linux | `~/.local/share/com.dsjerry.hand-demo/mediapipe/models` |
 | Windows | `%APPDATA%\com.dsjerry.hand-demo\mediapipe\models` |
 
+The probe's `extra_models` phase ensures the three additional models
+(`pose_landmarker`, `face_detector`, `face_landmarker`, ~9.8 MB together), so a
+first run needs network access or a cache pre-placed with all **five** files
+below — the `importModel` check copies the cached `face_detector` file onto
+itself, so it works offline once that file is present.
+
 To make the probe fully offline:
 
-1. download the two `.task` files once (from the official MediaPipe bucket,
+1. download the five model files once (from the official MediaPipe bucket,
    the same bytes the plugin would fetch);
 2. copy them into the cache dir above, keeping the file names;
 3. drop the `mediapipe:allow-download` permission from
@@ -249,7 +262,13 @@ mkdir -p "$MODELS"
 curl -L -o "$MODELS/hand_landmarker.task" \
   https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
 curl -L -o "$MODELS/gesture_recognizer.task" \
-  https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/latest/gesture_recognizer.task
+  https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task
+curl -L -o "$MODELS/pose_landmarker_lite.task" \
+  https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
+curl -L -o "$MODELS/blaze_face_short_range.tflite" \
+  https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite
+curl -L -o "$MODELS/face_landmarker.task" \
+  https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 ```
 
 (Do this **once** on a machine that has network; the files are then part of the
@@ -339,3 +358,14 @@ compositing mode, or a WebKitGTK build with SwiftShader.
   silently — check the artifact (`probe-output-<os>`) and the job summary.
 - **Multi-hand detection.** The probe's hand photo contains one hand; the
   `numHands: 2` option is exercised but never with two hands in the frame.
+- **Detection counts for the new tasks.** The probe creates all five task kinds
+  and checks the result structure of `pose_landmarker`, `face_detector` and
+  `face_landmarker` on the hand photo, but it does **not** assert detections on
+  a real face or full-body photo — the hand image usually yields zero poses,
+  faces or detections, so only the array/landmark shape is verified. Add a
+  portrait/body fixture before claiming detection quality for these tasks.
+- **New models need a first download.** `extra_models` downloads
+  `pose_landmarker`, `face_detector` and `face_landmarker` (~9.8 MB together)
+  on a cold cache; that phase needs network access (or the five files
+  pre-placed in the cache dir, see §4) even though the inference itself never
+  touches the network.

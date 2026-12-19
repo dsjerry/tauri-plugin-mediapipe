@@ -45,7 +45,12 @@ npm run tauri dev         # 打开桌面窗口
 探针是**同一套代码**在 `MP_PROBE=1` 时跑的一段脚本化验收（`src/probe.ts`）：
 依次验证 `init` → 模型本地/下载/复用 → `createTask` 预热 → 11 帧静态图 →
 视频流（含 `processFrame`/第二次 `startStream` 在流式期间的 `MP_STREAM_RUNNING`、
-停止后不再来帧）→ 手势与并发任务 → 生命周期错误码，最后打印一行 `PROBE_RESULT PASS/FAIL`。
+停止后不再来帧）→ 流控（`streamStats`、`pauseStream`/`resumeStream` 暂停零帧与恢复增长、
+`setStreamSource`、`streamFrames` 迭代取帧后 `break` 清理）→ 运行时 `updateTask`（合法更新与
+非法/只读选项的 `MP_INVALID_ARGUMENT`）→ 手势与并发任务 → 其余三个模型
+（`pose_landmarker`/`face_detector`/`face_landmarker`）的 `ensureModel`/`listModels`/
+`importModel` → 三个新任务创建与推理结构、`modelBytes` 路径及空字节拒绝 → 生命周期错误码，
+最后打印一行 `PROBE_RESULT PASS/FAIL`。首次运行 `extra_models` 会下载约 10 MB 的新模型（需要联网或预置缓存）。
 
 ### 开关从哪来
 
@@ -111,7 +116,9 @@ Linux 无头环境会自动套 `xvfb-run` + `dbus-run-session`。完整选项与
 
 模型不随包分发。要做完全离线运行：
 
-1. 在联网机器上准备两个 `.task` 文件（文件名与清单一致，内容必须与固定 SHA256 一致）；
+1. 在联网机器上准备五个模型文件（`hand_landmarker.task`、`gesture_recognizer.task`、
+   `pose_landmarker_lite.task`、`blaze_face_short_range.tflite`、`face_landmarker.task`，
+   文件名与清单一致，内容必须与固定 SHA256 一致）；
 2. 放进应用数据目录的模型缓存目录（macOS 示例：`~/Library/Application Support/com.dsjerry.hand-demo/mediapipe/models`；
    Linux：`~/.local/share/com.dsjerry.hand-demo/mediapipe/models`；Windows：`%APPDATA%\com.dsjerry.hand-demo\mediapipe\models`）；
 3. 从 `src-tauri/capabilities/default.json` 删掉 `"mediapipe:allow-download"`；

@@ -13,14 +13,20 @@ import {
   dispose,
   ensureModel,
   ErrorCodes,
+  importModel,
   init,
   listModels,
+  pauseStream,
   processFrame,
   removeModel,
+  resumeStream,
+  setStreamSource,
   startStream,
   stopStream,
+  streamFrames,
+  streamStats,
   toMediaPipeError,
-  type HandResult,
+  updateTask,
   type Task,
 } from "tauri-plugin-mediapipe";
 
@@ -183,11 +189,11 @@ export async function runProbe() {
     // 4. static frames
     beginPhase("static");
     const bmp = await handBitmap();
-    const first = await processFrame(task.id, bmp);
+    const first = await processFrame(task, bmp);
     const lat: number[] = [];
     for (let i = 0; i < 10; i++) {
       const t = performance.now();
-      await processFrame(task.id, bmp);
+      await processFrame(task, bmp);
       lat.push(performance.now() - t);
     }
     const h0 = first.hands[0];
@@ -222,7 +228,7 @@ export async function runProbe() {
         const c = document.createElement("canvas");
         c.width = 720; c.height = 480;
         c.getContext("2d")!.drawImage(bmp, 0, 0, 720, 480);
-        const r = await processFrame(task.id, c);
+        const r = await processFrame(task, c);
         return { hands: r.hands.length, wrist: r.hands[0]?.landmarks[0] };
       })(),
     });
@@ -259,7 +265,7 @@ export async function runProbe() {
 
     let frames = 0, handsSeen = 0, withHand = 0;
     const streamT0 = performance.now();
-    await startStream(task.id, frameSource, (r: HandResult) => {
+    await startStream(task, frameSource, (r) => {
       frames++;
       handsSeen = Math.max(handsSeen, r.hands.length);
       if (r.hands.length) withHand++;
@@ -302,6 +308,189 @@ export async function runProbe() {
       secondStreamCode,
     });
 
+    // 5b. stream controls: pause/resume/stats/source swap/streamFrames on the same live task
+    beginPhase("stream_controls");
+    const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
+    const scSnapshot = () => {
+      const s = streamStats(task.id);
+      return s === null
+        ? null
+        : {
+            frames: s.frames,
+            skippedFrames: s.skippedFrames,
+            fps: s.fps,
+            avgProcessingMs: +s.avgProcessingMs.toFixed(2),
+            lastProcessingMs: +s.lastProcessingMs.toFixed(2),
+            paused: s.paused,
+            lastError: s.lastError?.code ?? null,
+          };
+    };
+    let scFrames = 0;
+    await startStream(task, src, () => {
+      scFrames++;
+    });
+    await sleep(400);
+    const statsInitial = streamStats(task.id);
+    const initialStatsOk =
+      statsInitial !== null &&
+      statsInitial.frames > 0 &&
+      statsInitial.paused === false &&
+      statsInitial.avgProcessingMs >= 0;
+    const pauseReturned = pauseStream(task.id);
+    const framesAtPause = scFrames;
+    await sleep(400);
+    const framesWhilePaused = scFrames - framesAtPause;
+    const statsPaused = streamStats(task.id);
+    const pauseOk =
+      pauseReturned === true &&
+      framesWhilePaused === 0 &&
+      statsPaused !== null &&
+      statsPaused.paused === true;
+    const resumeReturned = resumeStream(task.id);
+    await sleep(500);
+    const framesAfterResume = scFrames - framesAtPause;
+    const statsResumed = streamStats(task.id);
+    const resumeOk =
+      resumeReturned === true &&
+      framesAfterResume > 0 &&
+      statsResumed !== null &&
+      statsResumed.paused === false;
+    // Second frame source: a static 640×480 canvas with the hand image drawn on it.
+    const src2 = document.createElement("canvas");
+    src2.width = 640;
+    src2.height = 480;
+    src2.getContext("2d")!.drawImage(bmp, 0, 0, 640, 480);
+    const sourceSwitched = setStreamSource(task.id, src2);
+    const framesBeforeSwitch = scFrames;
+    await sleep(300);
+    const framesAfterSwitch = scFrames - framesBeforeSwitch;
+    const setSourceOk = sourceSwitched === true && framesAfterSwitch > 0;
+    const sourceSwitchedBack = setStreamSource(task.id, src);
+    const framesBeforeSwitchBack = scFrames;
+    await sleep(300);
+    const framesAfterSwitchBack = scFrames - framesBeforeSwitchBack;
+    const stopReturned2 = stopStream(task.id);
+    const statsAfterStop = scSnapshot();
+    // streamFrames: async iterator over the same task, stopped by break.
+    const iterFrames: {
+      hands: number | null;
+      timestampMs: number;
+      frameIndex: number;
+      processingMs: number;
+    }[] = [];
+    let iterError = "none";
+    try {
+      for await (const f of streamFrames(task, src, { maxFps: 30 })) {
+        iterFrames.push({
+          hands: Array.isArray(f.result.hands) ? f.result.hands.length : null,
+          timestampMs: f.timestampMs,
+          frameIndex: f.frameIndex,
+          processingMs: +f.processingMs.toFixed(2),
+        });
+        if (iterFrames.length >= 2) break;
+      }
+    } catch (e) {
+      iterError = toMediaPipeError(e).code;
+    }
+    const iterFramesValid =
+      iterFrames.length >= 2 &&
+      iterFrames.every(
+        (f) =>
+          f.hands !== null &&
+          typeof f.timestampMs === "number" &&
+          Number.isFinite(f.timestampMs) &&
+          typeof f.frameIndex === "number" &&
+          typeof f.processingMs === "number" &&
+          f.processingMs >= 0,
+      );
+    const frameIndexIncreasing = iterFrames.every(
+      (f, i) => i === 0 || f.frameIndex > iterFrames[i - 1].frameIndex,
+    );
+    // break calls the iterator's return(), which must stop and unregister the stream.
+    const stopAfterBreak = stopStream(task.id);
+    const statsAfterBreak = scSnapshot();
+    const streamFramesOk =
+      iterFrames.length >= 2 &&
+      iterFramesValid &&
+      frameIndexIncreasing &&
+      stopAfterBreak === false;
+    // Optional cleanup check: start again after the iterator and stop immediately.
+    await startStream(task, src, () => {});
+    const restartStopReturned = stopStream(task.id);
+    const statsAfterRestartStop = scSnapshot();
+    await step("stream_controls", {
+      initialStats: {
+        frames: statsInitial?.frames ?? null,
+        paused: statsInitial?.paused ?? null,
+        avgProcessingMs:
+          statsInitial === null ? null : +statsInitial.avgProcessingMs.toFixed(2),
+      },
+      initialStatsOk,
+      pauseReturned,
+      framesWhilePaused,
+      statsPaused: statsPaused ? { paused: statsPaused.paused, frames: statsPaused.frames } : null,
+      pauseOk,
+      resumeReturned,
+      framesAfterResume,
+      statsResumed: statsResumed ? { paused: statsResumed.paused, frames: statsResumed.frames } : null,
+      resumeOk,
+      sourceSwitched,
+      framesAfterSwitch,
+      setSourceOk,
+      sourceSwitchedBack,
+      framesAfterSwitchBack,
+      stopReturned: stopReturned2,
+      statsAfterStop,
+      iterFrames,
+      iterError,
+      iterFramesValid,
+      frameIndexIncreasing,
+      stopAfterBreak,
+      statsAfterBreak,
+      streamFramesOk,
+      restartStopReturned,
+      statsAfterRestartStop,
+      expectedStreamRunning: ErrorCodes.STREAM_RUNNING,
+    });
+
+    // 5c. live update: hot-updatable options on the live hand task, invalid updates rejected
+    beginPhase("live_update");
+    const numHandsBefore = task.numHands;
+    let liveUpdateCode = "none";
+    try {
+      await updateTask(task, { minHandDetectionConfidence: 0.3 });
+    } catch (e) {
+      liveUpdateCode = toMediaPipeError(e).code;
+    }
+    const liveFrame = await processFrame(task, bmp);
+    const liveHands = liveFrame.hands.length;
+    const numHandsAfter = task.numHands;
+    let invalidNumHandsCode = "none";
+    try {
+      await updateTask(task, { numHands: 99 });
+    } catch (e) {
+      invalidNumHandsCode = toMediaPipeError(e).code;
+    }
+    let invalidDelegateCode = "none";
+    try {
+      // delegate is create-only: it must be rejected, not silently ignored.
+      await updateTask(task, { delegate: "CPU" } as any);
+    } catch (e) {
+      invalidDelegateCode = toMediaPipeError(e).code;
+    }
+    await step("live_update", {
+      updateOk: liveUpdateCode === "none",
+      updateError: liveUpdateCode,
+      handsAfterUpdate: liveHands,
+      numHandsBefore,
+      numHandsAfter,
+      numHandsUnchanged:
+        numHandsBefore === numHandsAfter && task.numHands === numHandsBefore,
+      invalidNumHands: invalidNumHandsCode,
+      invalidDelegate: invalidDelegateCode,
+      expectedInvalidArgument: ErrorCodes.INVALID_ARGUMENT,
+    });
+
     // 6. gesture: local-only must be MISSING first (fresh), then download; runs concurrently with the hand task
     beginPhase("gesture");
     let gestureMissing = "none";
@@ -317,7 +506,7 @@ export async function runProbe() {
       ...(requestedDelegate ? { delegate: requestedDelegate } : {}),
     });
     const gr = await processFrame(gesture, bmp);
-    const hr = await processFrame(task.id, bmp); // hand task still alive alongside gesture task
+    const hr = await processFrame(task, bmp); // hand task still alive alongside gesture task
     const gr2 = await processFrame(gesture, bmp); // and gesture still answers afterwards
     if (testModelCache) {
       // model management round-trip: remove the gesture cache, see it missing, fetch it again
@@ -359,21 +548,190 @@ export async function runProbe() {
       gestureTaskStillWorks: gr2.gestures.length,
     });
 
-    // 7. lifecycle: unknown model, closed task, close twice, dispose
+    // 7. extra_models: ensure the 3 new models, verify listModels, importModel round trip
+    beginPhase("extra_models");
+    const extraModelNames = ["pose_landmarker", "face_detector", "face_landmarker"] as const;
+    const ensuredExtra: Record<string, { status: string; source: string | null; size: number; ms: number }> = {};
+    for (const name of extraModelNames) {
+      const t = performance.now();
+      const st = await ensureModel(name);
+      ensuredExtra[name] = {
+        status: st.status,
+        source: st.source,
+        size: st.size,
+        ms: Math.round(performance.now() - t),
+      };
+    }
+    const allModelNames = [
+      "hand_landmarker",
+      "gesture_recognizer",
+      "pose_landmarker",
+      "face_detector",
+      "face_landmarker",
+    ] as const;
+    const listAllCached = async () => {
+      const entries = await listModels();
+      const all = allModelNames.every((n) => entries.some((m) => m.name === n && m.cached === true));
+      return { entries, all };
+    };
+    const modelsBeforeImport = await listAllCached();
+    const importSource = modelsBeforeImport.entries.find((m) => m.name === "face_detector")?.path ?? "";
+    let imported: { name: string; path: string; size: number } | null = null;
+    let importError = "none";
+    try {
+      imported = await importModel("face_detector", importSource);
+    } catch (e) {
+      importError = toMediaPipeError(e).code;
+    }
+    const importOk =
+      imported !== null &&
+      imported.name === "face_detector" &&
+      imported.size === 229746 &&
+      typeof imported.path === "string" &&
+      imported.path.length > 0;
+    const modelsAfterImport = await listAllCached();
+    await step("extra_models", {
+      ensured: ensuredExtra,
+      fiveCachedBeforeImport: modelsBeforeImport.all,
+      listedBeforeImport: modelsBeforeImport.entries.map((m) => `${m.name}:${m.cached}`),
+      importSource,
+      importError,
+      imported,
+      importOk,
+      fiveCachedAfterImport: modelsAfterImport.all,
+      listedAfterImport: modelsAfterImport.entries.map((m) => `${m.name}:${m.cached}`),
+      expectedImportSize: 229746,
+    });
+
+    // 8. extra_tasks: create/infer/close pose, face_detector, face_landmarker + modelBytes path
+    beginPhase("extra_tasks");
+    const delegateOk = (d: string) =>
+      requestedDelegate === undefined
+        ? d === "GPU" || d === "CPU"
+        : d === requestedDelegate;
+    const poseTask = await createTask("pose_landmarker", {
+      numPoses: 1,
+      ...(requestedDelegate ? { delegate: requestedDelegate } : {}),
+    });
+    const poseRes = await processFrame(poseTask, bmp);
+    const poseStructureOk =
+      Array.isArray(poseRes.poses) &&
+      poseRes.poses.every((p) => Array.isArray(p.landmarks) && p.landmarks.length === 33);
+    await closeTask(poseTask.id);
+    const faceDetTask = await createTask("face_detector", {
+      minFaceDetectionConfidence: 0.5,
+      ...(requestedDelegate ? { delegate: requestedDelegate } : {}),
+    });
+    const faceDetRes = await processFrame(faceDetTask, bmp);
+    const faceDetStructureOk = Array.isArray(faceDetRes.detections);
+    await closeTask(faceDetTask.id);
+    const faceLmTask = await createTask("face_landmarker", {
+      numFaces: 1,
+      ...(requestedDelegate ? { delegate: requestedDelegate } : {}),
+    });
+    const faceLmRes = await processFrame(faceLmTask, bmp);
+    const faceLmStructureOk =
+      Array.isArray(faceLmRes.faces) &&
+      faceLmRes.faces.every((f) => Array.isArray(f.landmarks) && f.landmarks.length === 478);
+    await closeTask(faceLmTask.id);
+    const delegatesOk =
+      delegateOk(poseTask.delegate) &&
+      delegateOk(faceDetTask.delegate) &&
+      delegateOk(faceLmTask.delegate);
+    // modelBytes path: read the cached face_detector bytes and build a task directly from them
+    const faceBytesBuf = await invoke<ArrayBuffer>("plugin:mediapipe|read_model", {
+      name: "face_detector",
+    });
+    const faceBytes = new Uint8Array(faceBytesBuf);
+    let bytesInfo: {
+      created: boolean;
+      delegate: string | null;
+      detections: number | null;
+      detectionsArray: boolean;
+      error: string;
+    } = { created: false, delegate: null, detections: null, detectionsArray: false, error: "none" };
+    let bytesTask: Task<"face_detector"> | null = null;
+    try {
+      bytesTask = await createTask("face_detector", {
+        modelBytes: faceBytes,
+        ...(requestedDelegate ? { delegate: requestedDelegate } : {}),
+      });
+      const bytesRes = await processFrame(bytesTask, bmp);
+      bytesInfo = {
+        created: true,
+        delegate: bytesTask.delegate,
+        detections: bytesRes.detections.length,
+        detectionsArray: Array.isArray(bytesRes.detections),
+        error: "none",
+      };
+    } catch (e) {
+      bytesInfo.error = toMediaPipeError(e).code;
+    } finally {
+      if (bytesTask) await closeTask(bytesTask.id);
+    }
+    const bytesTaskOk =
+      bytesInfo.created &&
+      bytesInfo.detectionsArray &&
+      bytesInfo.delegate !== null &&
+      delegateOk(bytesInfo.delegate);
+    let emptyModelBytesCode = "none";
+    try {
+      await createTask("face_detector", { modelBytes: new Uint8Array(0) });
+    } catch (e) {
+      emptyModelBytesCode = toMediaPipeError(e).code;
+    }
+    await step("extra_tasks", {
+      pose: {
+        delegate: poseTask.delegate,
+        poses: poseRes.poses.length,
+        landmarksPerPose: poseRes.poses[0]?.landmarks.length ?? 0,
+        structureOk: poseStructureOk,
+      },
+      faceDetector: {
+        delegate: faceDetTask.delegate,
+        detections: faceDetRes.detections.length,
+        structureOk: faceDetStructureOk,
+      },
+      faceLandmarker: {
+        delegate: faceLmTask.delegate,
+        faces: faceLmRes.faces.length,
+        landmarksPerFace: faceLmRes.faces[0]?.landmarks.length ?? 0,
+        structureOk: faceLmStructureOk,
+      },
+      delegatesOk,
+      requestedDelegate: requestedDelegate ?? "plugin default (GPU)",
+      modelBytes: bytesInfo,
+      modelBytesReadSize: faceBytes.length,
+      modelBytesOk: bytesTaskOk,
+      emptyModelBytes: emptyModelBytesCode,
+      expectedInvalidArgument: ErrorCodes.INVALID_ARGUMENT,
+    });
+
+    // 9. lifecycle: unknown model, closed task, close twice, dispose
     beginPhase("lifecycle");
     let unknownCode = "none";
     try {
-      await invoke("plugin:mediapipe|ensure_model", { name: "face_detector" });
+      await invoke("plugin:mediapipe|ensure_model", { name: "not_a_model_xyz" });
     } catch (e) {
       unknownCode = toMediaPipeError(e).code;
     }
     await closeTask(task.id);
     let closedCode = "none";
     try {
-      await processFrame(task.id, bmp);
+      await processFrame(task, bmp);
     } catch (e) {
       closedCode = toMediaPipeError(e).code;
     }
+    let closedUpdate = "none";
+    try {
+      await updateTask(task, { numHands: 1 });
+    } catch (e) {
+      closedUpdate = toMediaPipeError(e).code;
+    }
+    const closedPause = pauseStream(task.id);
+    const closedResume = resumeStream(task.id);
+    const closedSetSource = setStreamSource(task.id, src);
+    const closedStats = streamStats(task.id);
     let closedStreamCode = "none";
     try {
       await startStream(task.id, video, () => {});
@@ -391,10 +749,16 @@ export async function runProbe() {
     await step("lifecycle", {
       unknownModel: unknownCode,
       closedTask: closedCode,
+      closedUpdate,
+      closedPause,
+      closedResume,
+      closedSetSource,
+      closedStats: closedStats === null ? null : { frames: closedStats.frames, paused: closedStats.paused },
       closedStream: closedStreamCode,
       afterDispose: disposedCode,
       cachedAfter: afterDispose,
       expectedClosed: ErrorCodes.TASK_CLOSED,
+      expectedAfterDispose: ErrorCodes.NOT_INITIALIZED,
     });
 
     const S = steps as Record<string, any>;
@@ -424,9 +788,33 @@ export async function runProbe() {
       S.gesture.missingBefore === (S.gesture.status === "cached" ? "none" : ErrorCodes.MODEL_MISSING) &&
       S.ensure_model.missingBefore === (S.ensure_model.status === "cached" ? "none" : ErrorCodes.MODEL_MISSING) &&
       S.ensure_model.cacheReuse === "cached" &&
+      S.extra_models.fiveCachedBeforeImport === true &&
+      S.extra_models.importOk === true &&
+      S.extra_models.fiveCachedAfterImport === true &&
+      S.extra_tasks.pose.structureOk === true &&
+      S.extra_tasks.faceDetector.structureOk === true &&
+      S.extra_tasks.faceLandmarker.structureOk === true &&
+      S.extra_tasks.delegatesOk === true &&
+      S.extra_tasks.modelBytesOk === true &&
+      S.extra_tasks.emptyModelBytes === ErrorCodes.INVALID_ARGUMENT &&
+      S.live_update.updateOk === true &&
+      S.live_update.handsAfterUpdate >= 1 &&
+      S.live_update.numHandsUnchanged === true &&
+      S.live_update.invalidNumHands === ErrorCodes.INVALID_ARGUMENT &&
+      S.live_update.invalidDelegate === ErrorCodes.INVALID_ARGUMENT &&
+      S.stream_controls.initialStatsOk === true &&
+      S.stream_controls.pauseOk === true &&
+      S.stream_controls.resumeOk === true &&
+      S.stream_controls.setSourceOk === true &&
+      S.stream_controls.stopReturned === true &&
+      S.stream_controls.streamFramesOk === true &&
       S.lifecycle.closedTask === ErrorCodes.TASK_CLOSED &&
+      S.lifecycle.closedUpdate === ErrorCodes.TASK_CLOSED &&
+      S.lifecycle.closedPause === false &&
+      S.lifecycle.closedResume === false &&
+      S.lifecycle.closedSetSource === false &&
       S.lifecycle.closedStream === ErrorCodes.TASK_CLOSED &&
-      S.lifecycle.afterDispose === ErrorCodes.TASK_CLOSED &&
+      S.lifecycle.afterDispose === ErrorCodes.NOT_INITIALIZED &&
       S.lifecycle.unknownModel === ErrorCodes.UNKNOWN_MODEL &&
       // When a delegate is forced, the task must really use it: the GPU
       // delegate is not usable on every platform (headless WebKitGTK), and a
