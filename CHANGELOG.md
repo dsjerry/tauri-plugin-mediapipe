@@ -21,7 +21,54 @@ public surface.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- New task kinds and models: `pose_landmarker` (`pose_landmarker_lite.task`),
+  `face_detector` (`blaze_face_short_range.tflite`) and `face_landmarker`
+  (`face_landmarker.task`), all served from the rolling `models` release with
+  pinned sizes/SHA256. The JS engine now dispatches through a per-task adapter
+  registry (`guest-js/src/adapters.ts`); `ModelName`, `ResultFor<K>`, result
+  types (`PoseResult`, `DetectionResult`, `FaceResult`, `Category`,
+  `Blendshape`, `Face`, `Pose`, `Detection`) and per-task options
+  were extended. `gesture_recognizer`'s official URL is pinned to `/float16/1/`.
+- Offline & custom model workflows: Rust `import_model` command and JS
+  `importModel(name, sourcePath)` (size + SHA256 verified, atomic write, new
+  `allow-import-model` permission included in `mediapipe:default`), plus
+  `createTask(kind, { modelBytes })` to run any compatible model bytes without
+  the disk cache/IPC read.
+- Runtime task updates and stream controls: `updateTask(task, options)` (hot
+  threshold/count/output updates via MediaPipe `setOptions`, serialized with
+  the task's mode lock), `pauseStream`, `resumeStream`, `streamStats`,
+  `setStreamSource` and `streamFrames` (async iterable, `maxFps`/`signal`/
+  `latestOnly`). `initInfo`/`isInitialized` are now runtime exports.
+- `StartStreamOptions.maxFps` / `signal`; `FrameSource` accepts `ImageData` and
+  `VideoFrame`; `CreateTaskOptions.modelBytes`; `numHands`/`numPoses`/`numFaces`
+  are validated as integers 1–8.
+- The three new model files are uploaded to the `models` GitHub release with
+  their pinned SHA256 digests.
+
+### Fixed
+
+- Rust: download responses are size-capped (OOM guard) with an overall deadline
+  and limited 5xx/transient retries; `read_verified` no longer caches a stamp
+  observed after a racing replacement; `remove_model` shares the per-model
+  download lock and only removes stale temp files; verification cache entries
+  are bound to the manifest SHA256/size; `resolve_local` maps a racing removal
+  to `MP_MODEL_MISSING`; `init` publishes the models dir only after creating it;
+  multi-source download failures report every source.
+- JS: task mode switches / close are serialized per task (no IMAGE/VIDEO race,
+  closed tasks consistently reject with `MP_TASK_CLOSED`); stream timestamps no
+  longer reset across restarts; `dispose()` resets engine state so `init()` can
+  run again; runtime model-name validation; `toMediaPipeError` parses `MP_*`
+  codes before permission text and preserves `cause`; concurrent model-byte
+  reads share one IPC call; option validation is strict; SIMD probing is
+  cached.
+- Docs/examples/CI: corrected README claims (npm git install, alpha.3 vs main
+  APIs, download vs cached error codes, offline workflow, error tables,
+  prerequisites, CSP), fixed the hand-demo state machine/probe scoring and
+  error handling, lockfiles now resolve from registry.npmjs.org, added
+  `THIRD_PARTY_NOTICES.md`, fixed the CI Node input and added permission-sync,
+  crate-package and npm-tarball checks, and expanded the e2e probe.
 
 ## [1.0.0-rc.1] — 2026-12-14
 

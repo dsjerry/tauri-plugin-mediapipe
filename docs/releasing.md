@@ -100,10 +100,13 @@ The public API that is being frozen is documented in
    `src/models.rs` (`MODELS`). After any change to the manifest, copy the
    values over by hand:
 
-   | Model | Size | SHA256 |
-   | --- | --- | --- |
-   | `hand_landmarker` | 7,819,105 B (≈ 7.5 MiB) | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
-   | `gesture_recognizer` | 8,373,440 B (≈ 8.0 MiB) | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
+   | Model | File | Size | SHA256 |
+   | --- | --- | --- | --- |
+   | `hand_landmarker` | `hand_landmarker.task` | 7,819,105 B (≈ 7.5 MiB) | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
+   | `gesture_recognizer` | `gesture_recognizer.task` | 8,373,440 B (≈ 8.0 MiB) | `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482` |
+   | `pose_landmarker` | `pose_landmarker_lite.task` | 5,777,746 B (≈ 5.5 MiB) | `59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a` |
+   | `face_detector` | `blaze_face_short_range.tflite` | 229,746 B (≈ 224 KiB) | `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f` |
+   | `face_landmarker` | `face_landmarker.task` | 3,758,596 B (≈ 3.6 MiB) | `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff` |
 
    The same pinned SHA256 values are attached to the GitHub Release (step 6)
    — a user must be able to verify a downloaded `.task` file against the value
@@ -230,11 +233,13 @@ registries in a state where an installed app silently breaks.
    ```sh
    gh release create v1.0.0-rc.1 --title "1.0.0-rc.1" \
      --notes-file release-notes.md --prerelease \
-     hand_landmarker.task gesture_recognizer.task
+     hand_landmarker.task gesture_recognizer.task \
+     pose_landmarker_lite.task blaze_face_short_range.tflite face_landmarker.task
    ```
 
-   The `.task` files come from the rolling `models` release; check their
-   SHA256 against the pinned values before uploading them.
+   The model files come from the rolling `models` release (which carries all
+   five manifest files); check their SHA256 against the pinned values before
+   uploading them.
 6. **Announce**: the changelog section, the release page, and the README
    status line.
 
@@ -354,12 +359,18 @@ For the tag `v<version>`, create a **pre-release** (a release candidate is not
 a stable release) with:
 
 * The release notes: the `CHANGELOG.md` section for this version.
-* The two model assets, attached to the release:
+* The five model assets, attached to the release:
   * `hand_landmarker.task` — SHA256
     `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1`
   * `gesture_recognizer.task` — SHA256
     `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482`
-* The same two SHA256 values written into the release notes, so a user can
+  * `pose_landmarker_lite.task` — SHA256
+    `59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a`
+  * `blaze_face_short_range.tflite` — SHA256
+    `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f`
+  * `face_landmarker.task` — SHA256
+    `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`
+* The same five SHA256 values written into the release notes, so a user can
   verify a download with `shasum -a 256 hand_landmarker.task` without leaving
   the release page. The values must equal the manifest in `src/models.rs` and
   the tables in the READMEs — if they diverge, the plugin rejects the file
