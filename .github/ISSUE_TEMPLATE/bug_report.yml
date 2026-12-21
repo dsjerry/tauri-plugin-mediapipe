@@ -1,0 +1,99 @@
+name: Bug report
+description: Something is broken or behaves differently than documented
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please fill in the details below so it can be reproduced quickly.
+        For questions or ideas, use [Discussions](https://github.com/dsjerry/tauri-plugin-mediapipe/discussions) instead.
+  - type: input
+    id: version
+    attributes:
+      label: Plugin version
+      description: Exact version of both halves (`Cargo.toml` and `package.json` must match).
+      placeholder: "1.0.0-rc.2"
+    validations:
+      required: true
+  - type: input
+    id: tauri
+    attributes:
+      label: Tauri version
+      placeholder: "2.x.y"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Windows
+        - Linux
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: webview
+    attributes:
+      label: WebView version
+      description: WKWebView (macOS), WebView2 (Windows), or WebKitGTK (Linux) version if known.
+      placeholder: "macOS 15.x / WebView2 1xx / WebKitGTK 2.4x"
+  - type: dropdown
+    id: model
+    attributes:
+      label: Task / model
+      options:
+        - hand_landmarker
+        - gesture_recognizer
+        - pose_landmarker
+        - face_detector
+        - face_landmarker
+        - Model cache / download / importModel
+        - Task lifecycle / streams / updateTask
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: code
+    attributes:
+      label: Error code (if any)
+      description: The stable `MP_*` code from the rejection, e.g. `MP_MODEL_DOWNLOAD_FAILED`.
+      placeholder: "MP_..."
+  - type: input
+    id: delegate
+    attributes:
+      label: Delegate
+      description: "`task.delegate` value (`GPU` or `CPU`) and whether a fallback happened."
+      placeholder: "GPU"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Code snippet or repository that reproduces the problem.
+      render: ts
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console / probe output
+      description: Browser console output, Rust panic/log, or `PROBE_RESULT` / `REPORT:` lines if you ran the probe.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and Discussions and did not find a duplicate.
+          required: true
+        - label: I am using the same version for both the Rust crate and the npm package.
+          required: true

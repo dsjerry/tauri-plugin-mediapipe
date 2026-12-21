@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & ideas (Discussions)
+    url: https://github.com/dsjerry/tauri-plugin-mediapipe/discussions
+    about: Ask usage questions, share what you built, or discuss ideas before opening an issue.
+  - name: Documentation
+    url: https://github.com/dsjerry/tauri-plugin-mediapipe#readme
+    about: README, platform support, migration guide and API stability.

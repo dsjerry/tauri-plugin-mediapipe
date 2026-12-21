@@ -1,0 +1,61 @@
+name: Feature request
+description: Suggest a new capability, task/model, or improvement
+title: "[feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. For open-ended questions or show-and-tell, use [Discussions](https://github.com/dsjerry/tauri-plugin-mediapipe/discussions).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What are you building, and what is missing or painful today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should the plugin provide? An API sketch is welcome but optional.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you tried (for example `modelBytes`, `importModel`, or using `@mediapipe/tasks-vision` directly).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - New task / model kind
+        - Existing task result or option
+        - Model cache / offline / download
+        - Streams / task lifecycle / updateTask
+        - Performance / bundle size
+        - Docs / examples / tooling
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform relevance
+      options:
+        - All platforms
+        - macOS
+        - Windows
+        - Linux
+        - Mobile / other
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I checked the README and docs/api-stability.md first.
+          required: true
+        - label: I searched existing issues and Discussions and did not find a duplicate.
+          required: true
