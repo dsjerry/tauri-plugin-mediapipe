@@ -35,9 +35,9 @@ The release history is in [`../CHANGELOG.md`](../CHANGELOG.md).
 
    ```sh
    # crate
-   #   edit Cargo.toml: [package] version = "1.0.0-rc.2"
+   #   edit Cargo.toml: [package] version = "1.0.0"
    # npm
-   cd guest-js && npm version 1.0.0-rc.2 --no-git-tag-version && cd ..
+   cd guest-js && npm version 1.0.0 --no-git-tag-version && cd ..
    ```
 
    `npm version` also updates `guest-js/package-lock.json`; the lock file
@@ -245,7 +245,7 @@ registries in a state where an installed app silently breaks.
 
 1. **Merge the release preparation into `main`** (version bump, changelog,
    docs, regenerated schemas and model table).
-2. **Tag the release commit**: `v<version>` (e.g. `v1.0.0-rc.2`), and push the
+2. **Tag the release commit**: `v<version>` (e.g. `v1.0.0`), and push the
    tag. The tag is the immutable reference both registries publish from, and
    it is what triggers `.github/workflows/release.yml`.
    **A tag that has been pushed is never moved or deleted.** If a release is
@@ -257,36 +257,33 @@ registries in a state where an installed app silently breaks.
    that order).
 
    ```sh
-   git tag v1.0.0-rc.2
-   git push origin v1.0.0-rc.2
+   git tag v1.0.0
+   git push origin v1.0.0
    gh run watch          # watch the release run
    ```
 
    The crate is published first and the npm package second, because crates.io
    versions are immutable (a bad release can only be yanked) while npm can
    still be retracted. The npm dist-tag is chosen by the workflow: a
-   pre-release version (`1.0.0-rc.2`) goes to `next`, a final version to
-   `latest`. While there is no stable release yet, a verified RC should also be
-   promoted to `latest` (rc.2 was moved to `latest` after release so a plain
-   `npm install tauri-plugin-mediapipe` never lands on the deprecated
-   `0.1.0-alpha.3`); once a stable version exists, pre-releases update only
-   `next` and leave `latest` on the stable release.
-4. **Move the `latest` dist-tag** when the final 1.0.0 ships (for a version
-   without a pre-release suffix the workflow already does this). Deprecate the
-   old alpha line at the same time (or earlier once `@next` carries rc.2; it
-   does not affect `@next`/`@latest` resolution, it only tells `@alpha` users):
+   pre-release version (`1.0.0-rc.N` style) goes to `next`, a final version to
+   `latest`. Once a stable release exists, pre-releases update only `next` and
+   leave `latest` on the stable release. (During the RC phase, before 1.0.0
+   existed, rc.2 was also manually promoted to `latest` so default installs did
+   not land on the deprecated `0.1.0-alpha.3`.)
+4. **Confirm the `latest` dist-tag** (for a final version the workflow sets it
+   automatically). The old alpha line is already deprecated:
 
    ```sh
-   npm dist-tag add tauri-plugin-mediapipe@1.0.0 latest
-   npm deprecate tauri-plugin-mediapipe@0.1.0-alpha.3 "0.1.0-alpha.3 is the old alpha line and lacks model management APIs; use tauri-plugin-mediapipe@latest (1.0+) or @next for release candidates"
+   npm dist-tag add tauri-plugin-mediapipe@1.0.0 latest   # only if not already set
+   npm deprecate tauri-plugin-mediapipe@0.1.0-alpha.3 "0.1.0-alpha.3 is the old alpha line and lacks model management APIs; use tauri-plugin-mediapipe@latest (1.0+)"
+   npm dist-tag rm tauri-plugin-mediapipe next             # optional cleanup once 1.0.0 is stable
    ```
 
    **Manual checklist for the 1.0.0 release:**
-   - [ ] `npm dist-tag add tauri-plugin-mediapipe@1.0.0 latest` (workflow sets
-         `latest` automatically for a non-prerelease version; keep as a check)
-   - [ ] `npm deprecate tauri-plugin-mediapipe@0.1.0-alpha.3 "…"` (above) —
-         done for rc.2; `latest`/`next` both point at `1.0.0-rc.2` until 1.0.0 ships
-   - [ ] Verify the GitHub Release exists, is marked pre-release for `rc.N`,
+   - [ ] `npm view tauri-plugin-mediapipe dist-tags` shows `latest: 1.0.0`
+         (the workflow sets it for a non-prerelease version; keep as a check)
+   - [ ] `npm deprecate tauri-plugin-mediapipe@0.1.0-alpha.3 "…"` (already done)
+   - [ ] Verify the GitHub Release exists, is not marked pre-release for 1.0.0,
          and its notes include the five model SHA256 values (§7) — no model
          files are attached
    - [ ] Verify `npm view tauri-plugin-mediapipe@1.0.0 dist-tags` and

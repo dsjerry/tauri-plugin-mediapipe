@@ -4,16 +4,16 @@
 
 [English](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) | [简体中文](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 
-> **状态：发布候选版 `1.0.0-rc.2`，npm 的 `latest` 与 `next` 均指向此版本。** 旧版 `0.1.0-alpha.3` 已弃用（缺少模型管理 API）。已在 macOS（GPU delegate：640×480 单帧约 11 ms、视频流约 55 fps）与 Windows CI（WebView2，CPU delegate）验证；Linux 尚未验证（其 E2E 探针在 CI 中是实验性、非阻断 job，因为无头 WebKitGTK 无 WebGL 上下文）。文档：[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md) · [API 稳定性](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md) · [迁移指南 0.1.0-alpha.3 → 1.0](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/migration-0.1.0-alpha.3-to-1.0.md) · [CHANGELOG](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/CHANGELOG.md)。
+> **状态：稳定版 `1.0.0`，npm `latest` 指向此版本。** 旧版 `0.1.0-alpha.3` 已弃用（缺少模型管理 API）。已在 macOS（GPU delegate：640×480 单帧约 11 ms、视频流约 55 fps）与 Windows CI（WebView2，CPU delegate）验证；Linux 尚未验证（其 E2E 探针在 CI 中是实验性、非阻断 job，因为无头 WebKitGTK 无 WebGL 上下文）。文档：[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md) · [API 稳定性](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md) · [迁移指南 0.1.0-alpha.3 → 1.0](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/migration-0.1.0-alpha.3-to-1.0.md) · [CHANGELOG](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/CHANGELOG.md)。
 
 这个 npm 包是插件的 **JS 半边**。Tauri v2 插件成对发布，所以还需要同版本的 Rust crate：
 
 ```bash
-cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2
-npm install tauri-plugin-mediapipe@next
+cargo add tauri-plugin-mediapipe --version 1.0.0
+npm install tauri-plugin-mediapipe
 ```
 
-`@alpha` 当前对应 `0.1.0-alpha.3`，缺少 `listModels`/`removeModel`/`downloadModel`。Rust crate 与 npm 包必须同版本。跟 `main` 走没有可用的 `npm install git+…` 路径（仓库根目录没有 `package.json`，`guest-js/dist` 被 gitignore）—— 请本地构建 tarball（`cd guest-js && npm ci && npm run build && npm pack`）。
+旧版 `0.1.0-alpha.3`（`@alpha`）已弃用：缺少 `listModels`/`removeModel`/`downloadModel`。Rust crate 与 npm 包必须同版本。跟 `main` 走没有可用的 `npm install git+…` 路径（仓库根目录没有 `package.json`，`guest-js/dist` 被 gitignore）—— 请本地构建 tarball（`cd guest-js && npm ci && npm run build && npm pack`）。
 
 | 半边 | 负责什么 |
 |---|---|

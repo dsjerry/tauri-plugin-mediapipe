@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-mediapipe"
-version = "1.0.0-rc.2"
+version = "1.0.0"
 description = "MediaPipe vision tasks for Tauri v2: hand landmarks, gesture recognition, pose landmarks, face detection and face landmarks, with WASM wiring, model download/verification and offline import"
 edition = "2021"
 rust-version = "1.92"

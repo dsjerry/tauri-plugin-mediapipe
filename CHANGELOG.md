@@ -23,6 +23,40 @@ for upgrading from the old `alpha` line.
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-21
+
+**First stable release.** The public API, error codes, permissions and commands
+are frozen as documented in [`docs/api-stability.md`](./docs/api-stability.md).
+Contains everything from `1.0.0-rc.1` / `1.0.0-rc.2` plus the final changes
+below. Known limitations are documented in the READMEs: Linux WebKitGTK is not
+verified (its E2E job is experimental and non-blocking), and the optional
+pose/face probe checks output structure rather than detecting faces/bodies on
+fixture images.
+
+### Added
+
+- Five vision tasks: `hand_landmarker`, `gesture_recognizer`, `pose_landmarker`,
+  `face_detector` and `face_landmarker`, with a per-task adapter registry,
+  typed results and strict option validation.
+- Offline and custom models: `importModel(name, sourcePath)` and
+  `createTask(kind, { modelBytes })`.
+- Live task updates and stream controls: `updateTask`, `pauseStream`,
+  `resumeStream`, `streamStats`, `setStreamSource`, `streamFrames`,
+  `maxFps`/`signal`, plus `initInfo`/`isInitialized`.
+- Release automation and drift checks: `scripts/check-release-consistency.mjs`,
+  `scripts/check-docs.mjs`, `scripts/check-package-contents.mjs`, serial
+  crates.io → npm publishing, automatic GitHub Release notes/checksums, MSRV
+  1.92 gate, migration guide and Apache-2.0 third-party notices.
+
+### Fixed
+
+- Rust model cache: download size caps, TOCTOU-safe verification, shared
+  download/remove lock, proxy (`HTTPS_PROXY`/`HTTP_PROXY`) and system root
+  certificate support, generous deadlines and retries.
+- JS lifecycle/streams: serialized task mutations vs stream ticks and
+  `updateTask`/`processFrame`, monotonic stream timestamps, `dispose()` state
+  reset, corrected error-code mapping, in-flight model-byte dedupe.
+
 ### Changed
 
 - Model files are no longer mirrored on GitHub Releases (the rolling `models`
@@ -342,7 +376,8 @@ in this repository.
   hand, 17–20 ms per static frame, ~65 fps on a video stream. Windows and
   Linux were not tested at this point either.
 
-[Unreleased]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v1.0.0-rc.2...HEAD
+[Unreleased]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v1.0.0-rc.2...v1.0.0
 [1.0.0-rc.2]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v0.1.0-alpha.3...v1.0.0-rc.1
 [0.1.0-alpha.4]: https://github.com/dsjerry/tauri-plugin-mediapipe/commit/36bc25c

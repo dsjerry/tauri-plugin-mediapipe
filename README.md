@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **Status: release candidate `1.0.0-rc.2`.** Published on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and npm (`latest` and `next` both point at `1.0.0-rc.2`; the old `0.1.0-alpha.3` is deprecated). Verified on macOS and Windows CI; Linux is not verified yet — the Linux E2E probe is an experimental, non-blocking CI job because headless WebKitGTK has no WebGL context — see [Platform support](#platform-support).
+> **Status: stable `1.0.0`.** Published on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and npm (`latest` points at `1.0.0`; the old `0.1.0-alpha.3` is deprecated). Verified on macOS and Windows CI; Linux is not verified yet — the Linux E2E probe is an experimental, non-blocking CI job because headless WebKitGTK has no WebGL context — see [Platform support](#platform-support).
 >
 > Docs: [CHANGELOG](./CHANGELOG.md) · [API stability](./docs/api-stability.md) · [Releasing](./docs/releasing.md) · [Migration 0.1.0-alpha.3 → 1.0](./docs/migration-0.1.0-alpha.3-to-1.0.md) · [e2e probe](./docs/e2e-probe.md) · [ADR-0001](./docs/adr-0001-engine-path.md)
 
@@ -40,11 +40,11 @@ This plugin packages that glue so the app side stays a few lines of TypeScript.
 Install both halves at the same version — the Rust crate and the npm package:
 
 ```bash
-cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2
-npm install tauri-plugin-mediapipe@next
+cargo add tauri-plugin-mediapipe --version 1.0.0
+npm install tauri-plugin-mediapipe
 ```
 
-`npm install tauri-plugin-mediapipe@alpha` resolves to `0.1.0-alpha.3`, which lacks `listModels`, `removeModel`, `downloadModel` and the self-healing `ensureModel`. Use `@next` for the API documented here. Upgrading from `0.1.0-alpha.3`? See the [migration guide](./docs/migration-0.1.0-alpha.3-to-1.0.md).
+The old `0.1.0-alpha.3` (and the `alpha` dist-tag) is deprecated: it lacks `listModels`, `removeModel`, `downloadModel` and the self-healing `ensureModel`. Upgrading from `0.1.0-alpha.3`? See the [migration guide](./docs/migration-0.1.0-alpha.3-to-1.0.md).
 
 - **Rust crate** owns the plugin entry, capability permissions, and downloading / SHA256-verifying / caching models in the app data dir.
 - **npm package** owns the TypeScript API, task lifecycle and the `@mediapipe/tasks-vision` engine that runs inside the WebView.

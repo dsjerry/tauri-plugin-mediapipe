@@ -13,7 +13,7 @@ body:
     attributes:
       label: Plugin version
       description: Exact version of both halves (`Cargo.toml` and `package.json` must match).
-      placeholder: "1.0.0-rc.2"
+      placeholder: "1.0.0"
     validations:
       required: true
   - type: input

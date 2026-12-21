@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **当前状态：发布候选版 `1.0.0-rc.2`。** 已发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe)，npm 的 `latest` 与 `next` 都指向 `1.0.0-rc.2`（旧版 `0.1.0-alpha.3` 已弃用）。已在 macOS 与 Windows CI 验证；Linux 尚未验证 —— Linux E2E 探针在 CI 中是实验性、非阻断 job（无头 WebKitGTK 拿不到 WebGL 上下文）—— 详见[平台支持](#平台支持)。
+> **当前状态：稳定版 `1.0.0`。** 已发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe)，npm 的 `latest` 指向 `1.0.0`（旧版 `0.1.0-alpha.3` 已弃用）。已在 macOS 与 Windows CI 验证；Linux 尚未验证 —— Linux E2E 探针在 CI 中是实验性、非阻断 job（无头 WebKitGTK 拿不到 WebGL 上下文）—— 详见[平台支持](#平台支持)。
 >
 > 文档：[CHANGELOG](./CHANGELOG.md) · [API 稳定性](./docs/api-stability.md) · [发布流程](./docs/releasing.md) · [迁移指南 0.1.0-alpha.3 → 1.0](./docs/migration-0.1.0-alpha.3-to-1.0.md) · [e2e 探针](./docs/e2e-probe.md) · [ADR-0001](./docs/adr-0001-engine-path.md)
 
@@ -40,11 +40,11 @@
 Rust crate 与 npm 包必须装同一版本：
 
 ```bash
-cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2
-npm install tauri-plugin-mediapipe@next
+cargo add tauri-plugin-mediapipe --version 1.0.0
+npm install tauri-plugin-mediapipe
 ```
 
-`npm install tauri-plugin-mediapipe@alpha` 对应 `0.1.0-alpha.3`，缺少 `listModels`、`removeModel`、`downloadModel` 以及 `ensureModel` 的自愈行为。要使用本文档描述的 API，请安装 `@next`。从 `0.1.0-alpha.3` 升级请见[迁移指南](./docs/migration-0.1.0-alpha.3-to-1.0.md)。
+旧版 `0.1.0-alpha.3`（以及 `alpha` dist-tag）已弃用：缺少 `listModels`、`removeModel`、`downloadModel` 以及 `ensureModel` 的自愈行为。从 `0.1.0-alpha.3` 升级请见[迁移指南](./docs/migration-0.1.0-alpha.3-to-1.0.md)。
 
 - **Rust crate** 负责插件入口、能力权限，以及把模型下载 / SHA256 校验 / 缓存到应用数据目录。
 - **npm 包** 负责 TypeScript API、任务生命周期，以及运行在 WebView 内的 `@mediapipe/tasks-vision` 引擎。

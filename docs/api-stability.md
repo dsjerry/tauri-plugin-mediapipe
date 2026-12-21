@@ -1,6 +1,6 @@
 # API stability — the frozen 1.0 surface
 
-This document is the contract of `tauri-plugin-mediapipe` as of **1.0.0-rc.2**.
+This document is the contract of `tauri-plugin-mediapipe` as of **1.0.0**.
 
 Upgrading from `0.1.0-alpha.3`? See the
 [migration guide](./migration-0.1.0-alpha.3-to-1.0.md).

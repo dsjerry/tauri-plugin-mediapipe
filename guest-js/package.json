@@ -1,6 +1,6 @@
 {
   "name": "tauri-plugin-mediapipe",
-  "version": "1.0.0-rc.2",
+  "version": "1.0.0",
   "description": "MediaPipe vision tasks for Tauri v2 — hand landmarks, gesture recognition, pose landmarks and face detection/landmarks, with WASM wiring, model distribution, offline import and task lifecycle done for you.",
   "type": "module",
   "main": "./dist/index.js",

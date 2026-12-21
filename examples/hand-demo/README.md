@@ -133,9 +133,9 @@ APK/安装包里随应用分发模型也是同理：首次启动时把文件复�
 这个示例和本仓库有三处耦合，复制到自己的应用时清理掉即可：
 
 1. **依赖来源**：`package.json` 里的
-   `"tauri-plugin-mediapipe": "file:../../guest-js"` 改成从 npm 安装（`npm install tauri-plugin-mediapipe@next`），
+   `"tauri-plugin-mediapipe": "file:../../guest-js"` 改成从 npm 安装（`npm install tauri-plugin-mediapipe`），
    `src-tauri/Cargo.toml` 里的 `tauri-plugin-mediapipe = { path = "../../.." }` 改成版本依赖
-   （`cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2`）。
+   （`cargo add tauri-plugin-mediapipe --version 1.0.0`）。
 2. **仓库脚本与探针**：删掉 `src/probe.ts`、`scripts/run-probe.mjs`、`package.json` 的 `prepare`
    脚本（它固定写死了 `npm --prefix ../../guest-js ci && npm --prefix ../../guest-js run build`）；
    在 `src/main.ts` 里删掉 `window.__MP_PROBE` 分支及其类型声明；在 `vite.config.ts` 里删掉

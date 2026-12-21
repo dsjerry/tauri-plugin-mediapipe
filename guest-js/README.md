@@ -4,16 +4,16 @@
 
 [English](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) | [简体中文](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 
-> **Status: release candidate `1.0.0-rc.2`, published under npm `latest` and `next`.** The old `0.1.0-alpha.3` is deprecated (it lacks the model-management API). Verified on macOS (GPU delegate: ~11 ms per 640×480 frame, ~55 fps stream) and Windows CI (WebView2, CPU delegate); Linux is not verified yet (its E2E probe is an experimental, non-blocking CI job because headless WebKitGTK has no WebGL context). Docs: [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#readme) · [API stability](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md) · [Migration 0.1.0-alpha.3 → 1.0](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/migration-0.1.0-alpha.3-to-1.0.md) · [CHANGELOG](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/CHANGELOG.md).
+> **Status: stable `1.0.0` on npm (`latest`).** The old `0.1.0-alpha.3` is deprecated (it lacks the model-management API). Verified on macOS (GPU delegate: ~11 ms per 640×480 frame, ~55 fps stream) and Windows CI (WebView2, CPU delegate); Linux is not verified yet (its E2E probe is an experimental, non-blocking CI job because headless WebKitGTK has no WebGL context). Docs: [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#readme) · [API stability](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md) · [Migration 0.1.0-alpha.3 → 1.0](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/migration-0.1.0-alpha.3-to-1.0.md) · [CHANGELOG](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/CHANGELOG.md).
 
 This npm package is the **JavaScript half** of the plugin. Tauri v2 plugins ship as a pair, so you also need the same-version Rust crate:
 
 ```bash
-cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2
-npm install tauri-plugin-mediapipe@next
+cargo add tauri-plugin-mediapipe --version 1.0.0
+npm install tauri-plugin-mediapipe
 ```
 
-`@alpha` currently resolves to `0.1.0-alpha.3`, which lacks `listModels`/`removeModel`/`downloadModel`. The Rust crate and npm package must come from the same version. There is no working `npm install git+…` path for tracking `main` (no root `package.json`, `guest-js/dist` is gitignored) — build a tarball locally (`cd guest-js && npm ci && npm run build && npm pack`) instead.
+The old `0.1.0-alpha.3` (`@alpha`) is deprecated: it lacks `listModels`/`removeModel`/`downloadModel`. The Rust crate and npm package must come from the same version. There is no working `npm install git+…` path for tracking `main` (no root `package.json`, `guest-js/dist` is gitignored) — build a tarball locally (`cd guest-js && npm ci && npm run build && npm pack`) instead.
 
 | Half | Owns |
 |---|---|

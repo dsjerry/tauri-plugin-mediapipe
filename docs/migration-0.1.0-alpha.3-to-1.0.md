@@ -1,6 +1,6 @@
-# 从 `0.1.0-alpha.3` 迁移到 `1.0`（rc.2 / 1.0.0）
+# 从 `0.1.0-alpha.3` 迁移到 `1.0`（1.0.0）
 
-本指南面向已经在用旧版 `0.1.0-alpha.3` 的用户，说明升级到 `1.0` 系列（当前发布候选版 `1.0.0-rc.2`，最终版 `1.0.0`）时需要做哪些改动。英文术语与 API 名称保持原样，代码可直接复制。
+本指南面向已经在用旧版 `0.1.0-alpha.3` 的用户，说明升级到 `1.0`（当前稳定版 `1.0.0`）时需要做哪些改动。英文术语与 API 名称保持原样，代码可直接复制。
 
 > 冻结后的 1.0 公共 API 清单见 [`api-stability.md`](./api-stability.md)；发布流程见 [`releasing.md`](./releasing.md)；完整变更见 [`../CHANGELOG.md`](../CHANGELOG.md)。
 
@@ -16,17 +16,17 @@
 - 流控 `pauseStream()` / `resumeStream()` / `streamStats()` / `setStreamSource()` / `streamFrames()`
 - 三个新任务：`pose_landmarker`、`face_detector`、`face_landmarker`（alpha.3 只有手部与手势两个模型）
 
-`latest` 与 `next` dist-tag 目前都指向 `1.0.0-rc.2`（旧的 `0.1.0-alpha.3` 已标记 deprecated）。请让 Rust crate 与 npm 包**同版本**：
+`latest` 指向 `1.0.0`（旧的 `0.1.0-alpha.3` 已标记 deprecated）。请让 Rust crate 与 npm 包**同版本**：
 
 ```bash
 # JS / npm
-npm install tauri-plugin-mediapipe@next      # 当前解析到 1.0.0-rc.2（1.0.0 发布后可用 @latest / 不写 tag）
+npm install tauri-plugin-mediapipe
 
 # Rust crate —— 必须与 npm 包版本一致
-cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2
+cargo add tauri-plugin-mediapipe --version 1.0.0
 ```
 
-`npm install tauri-plugin-mediapipe@alpha` 仍然解析到已弃用的 `0.1.0-alpha.3`，不要用它跟随新文档。未来 `1.0.0` 正式发布后，Rust 与 npm 都应切到 `1.0.0`（`cargo add tauri-plugin-mediapipe --version 1.0.0` / `npm install tauri-plugin-mediapipe@latest`）。
+`npm install tauri-plugin-mediapipe@alpha` 仍然解析到已弃用的 `0.1.0-alpha.3`，不要用它跟随新文档。
 
 Rust 与 npm 必须同版本：`init()` 返回的 `InitInfo.version` 是 **Rust crate 版本**，两个半边不一致会让日志与行为难以排查。`tests/version_sync.rs` 与 `node guest-js/scripts/check-version.mjs` 在仓库内强制这一点。
 
@@ -200,7 +200,7 @@ for await (const { result, timestampMs, frameIndex, processingMs } of
 
 ## 6. 迁移检查清单（1.0 前必做）
 
-- [ ] Rust crate 与 npm 包升级到同一版本：`cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2` + `npm install tauri-plugin-mediapipe@next`（1.0.0 发布后用 `1.0.0` / `@latest`）。
+- [ ] Rust crate 与 npm 包升级到同一版本：`cargo add tauri-plugin-mediapipe --version 1.0.0` + `npm install tauri-plugin-mediapipe`。
 - [ ] 检查能力配置：需要本地模型管理保留 `mediapipe:default`；需要联网下载才加 `mediapipe:allow-download`；离线应用删除 `mediapipe:allow-download`。
 - [ ] 处理 `processFrame` 与流的互斥：流运行期间不要再调用 `processFrame`（会得到 `MP_STREAM_RUNNING`）；同一任务只开一个流。
 - [ ] 检查错误处理：下载失败按 `MP_MODEL_DOWNLOAD_FAILED` 处理，本地缓存损坏按 `MP_MODEL_CORRUPT` 处理（`ensureModel` 在允许下载时会自愈）；未知模型名统一为 `MP_UNKNOWN_MODEL`。
