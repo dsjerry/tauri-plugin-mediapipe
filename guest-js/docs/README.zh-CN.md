@@ -1,30 +1,26 @@
 # tauri-plugin-mediapipe
 
-**为 [Tauri v2](https://v2.tauri.app) 提供 MediaPipe 视觉任务 —— 手部关键点、手势识别、姿态关键点与人脸检测/关键点，WASM 接线、模型分发、任务生命周期都已替你做完。**
+**为 [Tauri v2](https://v2.tauri.app) 提供的 MediaPipe 视觉任务插件 —— 手部关键点、手势识别、姿态关键点与人脸检测/关键点，WASM 接线、模型分发、任务生命周期都已替你做完。**
 
 [English](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) | [简体中文](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 
-> **状态：发布候选版（`1.0.0-rc.1`，发布在 npm 的 `next` dist-tag 下）。** 本文档对应 `main` 的 **`1.0.0-rc.1`**。npm 的 `latest` 仍指向 **`0.1.0-alpha.3`**，该版本**缺少模型管理 API**（`listModels`、`removeModel`、`downloadModel` 以及 `ensureModel` 的自愈行为）—— 请安装 `@next` 使用本文档描述的 API。已在 macOS（Apple Silicon，WKWebView，GPU delegate）端到端验证：单手 21 个关键点；示例实测（条件见 [docs/e2e-probe.md](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/e2e-probe.md)）：640×480 静态帧中位约 11 ms、视频流约 55 fps。**Windows 已验证** —— `windows-latest` 上的 CI 验收探针通过（WebView2，CPU delegate，共享 runner 上约 74 ms/帧、约 14 fps）。**Linux 尚未验证** —— 无头 CI runner 里的 WebKitGTK 没有 WebGL 上下文，推理无法启动。
+> **状态：发布候选版 `1.0.0-rc.1`，发布在 npm 的 `next` dist-tag 下。** `latest` 仍是 `0.1.0-alpha.3`，缺少模型管理 API（`listModels`、`removeModel`、`downloadModel` 与 `ensureModel` 自愈）—— 请安装 `@next` 使用本文档描述的 API。已在 macOS（GPU delegate：640×480 单帧约 11 ms、视频流约 55 fps）与 Windows CI（WebView2，CPU delegate）验证；Linux 尚未验证。文档：[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md) · [API 稳定性](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md) · [CHANGELOG](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/CHANGELOG.md)。
 
-这个 npm 包是插件的**JS 半边**。Tauri v2 插件永远是成对发布的，所以还需要同名的 Rust crate：
+这个 npm 包是插件的 **JS 半边**。Tauri v2 插件成对发布，所以还需要同版本的 Rust crate：
 
 ```bash
-cargo add tauri-plugin-mediapipe
-npm  install tauri-plugin-mediapipe@next   # 1.0.0-rc.1 发布候选版 —— 本文档描述的 API
-
-# `@alpha` 当前对应当 0.1.0-alpha.3，没有 listModels/removeModel/downloadModel：
-# cargo add tauri-plugin-mediapipe --version 0.1.0-alpha.3
-# npm  install tauri-plugin-mediapipe@alpha
+cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1
+npm install tauri-plugin-mediapipe@next
 ```
 
-Rust crate 与 npm 包必须同版本。跟 `main` 走没有可用的 `npm install git+…` 路径：仓库根目录没有 `package.json`，`guest-js/dist` 又被 gitignore —— 请本地构建 tarball（`cd guest-js && npm ci && npm run build && npm pack`）。
+`@alpha` 当前对应 `0.1.0-alpha.3`，缺少 `listModels`/`removeModel`/`downloadModel`。Rust crate 与 npm 包必须同版本。跟 `main` 走没有可用的 `npm install git+…` 路径（仓库根目录没有 `package.json`，`guest-js/dist` 被 gitignore）—— 请本地构建 tarball（`cd guest-js && npm ci && npm run build && npm pack`）。
 
 | 半边 | 负责什么 |
 |---|---|
-| Rust crate（`tauri-plugin-mediapipe`） | `tauri_plugin_mediapipe::init()`、能力权限、把 `.task` 模型下载 / SHA256 校验 / 缓存到应用数据目录 |
-| 本 npm 包 | 下面的 TypeScript API、任务生命周期，以及（因为引擎跑在 WebView 里）`@mediapipe/tasks-vision` 依赖与它的 WASM 运行时 |
+| Rust crate（`tauri-plugin-mediapipe`） | `tauri_plugin_mediapipe::init()`、能力权限、把模型下载 / SHA256 校验 / 缓存到应用数据目录 |
+| 本 npm 包 | TypeScript API、任务生命周期，以及运行在 WebView 内的 `@mediapipe/tasks-vision` 引擎与 WASM 运行时 |
 
-Rust 半边不碰任何帧数据，全部推理都在 WebView 内、在本机完成。
+Rust 半边不碰任何帧数据；全部推理在本机 WebView 内完成。
 
 ## 配置
 
@@ -39,7 +35,7 @@ export default defineConfig({ optimizeDeps: { exclude: ["tauri-plugin-mediapipe"
 
 生产构建不需要额外配置。
 
-### 2. 注册插件（Rust 侧）
+### 2. 注册插件（Rust 侧）并授权
 
 ```rust
 fn main() {
@@ -50,8 +46,6 @@ fn main() {
 }
 ```
 
-### 3. 授予权限
-
 ```json
 // src-tauri/capabilities/default.json
 {
@@ -61,19 +55,7 @@ fn main() {
 }
 ```
 
-`mediapipe:default` 覆盖所有只在本地磁盘上操作的能力（init、查本地缓存模型、读取、用 `importModel` 导入随包分发的模型、**列出 / 删除**缓存模型）。`mediapipe:allow-download` 是**唯一**允许插件联网的权限，去掉它应用就完全离线。推理与视频流不需要任何权限。
-
-### 4. 模型
-
-模型文件不打进包里（从 229,746 B 的 `blaze_face_short_range.tflite` 到 8,373,440 B 的 `gesture_recognizer.task` 不等）。`ensureModel()` 的解析顺序：
-
-1. **应用数据目录里的本地副本** → 直接用，完全离线可用。
-2. **本仓库的 GitHub Releases** → 仅在授予 `allow-download` 时。
-3. **MediaPipe 官方模型桶** → 兜底。
-
-下载得到的字节在落盘前做 SHA256 校验：某个源的字节不匹配就跳过并尝试下一个源，所有源都失败时以 `MP_MODEL_DOWNLOAD_FAILED` 拒绝。**本地已缓存**的文件大小/SHA256 校验失败才是 `MP_MODEL_CORRUPT`（允许下载时 `ensureModel` 会删掉并重新下载）。完整模型表见[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md#模型从哪来)。
-
-想离线发布，把模型文件随应用分发，首次启动时用 `importModel(name, resourcePath)` 导入（只动磁盘；校验大小 + SHA256 后原子写入，无需联网或 `allow-download`）。仍然可以将模型文件复制进 `init()` 返回的 `modelsDir`（`<app_data_dir>/mediapipe/models`），文件名与 manifest 一致：`hand_landmarker.task`、`gesture_recognizer.task`、`pose_landmarker_lite.task`、`blaze_face_short_range.tflite`、`face_landmarker.task`。完整模型表（文件、大小、SHA256 与官方 URL，官方 URL 均锁定 `/float16/1/`）见[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md#模型从哪来)。兼容的自定义 `.task` 字节可以直接传给 `createTask(kind, { modelBytes })`。
+`mediapipe:default` 覆盖所有只在本地磁盘上操作的能力：init、查本地缓存模型、读取、用 `importModel` 导入随包分发的模型、列出 / 删除缓存模型。`mediapipe:allow-download` 是**唯一**允许插件联网的权限 —— 去掉它应用就完全离线。推理与视频流不需要任何权限。
 
 ## 快速开始
 
@@ -110,33 +92,95 @@ await startStream(task, video, (result) => {
   drawSkeleton(result.hands[0]?.landmarks ?? []);  // 每处理一帧回调一次
 }, {
   onError: (e) => console.error("stream failed", e), // 某帧抛错时调用；之后流会停止
+  maxFps: 30,                                        // 可选：限制每秒处理帧数（默认不限制）
+  // signal: abortSignal,                             // 可选：abort 后停止流
 });
 
-stopStream(task);                                  // 没有在跑的任务时返回 false
+stopStream(task);                                  // 没有在跑的流时返回 false
 ```
 
-每个动画帧只取最新一帧处理、不排队，所以消费端再慢也不会累积延迟。`FrameSource` 为 `HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | HTMLImageElement | ImageData | VideoFrame`。任务在流式处理期间，对同一任务调 `processFrame(task, …)` 或重复 `startStream(task, …)` 会以 `MP_STREAM_RUNNING` 拒绝。
+每个动画帧只处理最新的一帧 —— 不排队，所以消费再慢也不会累积延迟。`FrameSource` 为 `HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | HTMLImageElement | ImageData | VideoFrame`。任务在流式处理期间，对同一任务调用 `processFrame(task, …)` 或重复 `startStream(task, …)` 都会以 `MP_STREAM_RUNNING` 拒绝。
 
-### 运行时更新、流控制与异步迭代
+## 任务
+
+| `ModelName` | 输出 | 结果类型 | 默认模型 |
+|---|---|---|---|
+| `hand_landmarker` | 每只手 21 个关键点、世界坐标、左右手 | `HandResult` | `hand_landmarker.task` · 7.5 MiB |
+| `gesture_recognizer` | 手部关键点 + 手势类别 | `GestureResult` | `gesture_recognizer.task` · 8.0 MiB |
+| `pose_landmarker` | 每个姿态 33 个关键点 + 世界坐标 | `PoseResult` | `pose_landmarker_lite.task` · 5.5 MiB |
+| `face_detector` | 检测框、类别与关键点 | `DetectionResult` | `blaze_face_short_range.tflite` · 224 KiB |
+| `face_landmarker` | 478 个关键点、52 个 blendshape、4×4 变换矩阵 | `FaceResult` | `face_landmarker.task` · 3.6 MiB |
+
+```ts
+// 手势识别
+await ensureModel("gesture_recognizer");
+const gesture = await createTask("gesture_recognizer", { numHands: 1 });
+const gr = await processFrame(gesture, bitmap);
+console.log(gr.gestures[0]?.categoryName, gr.gestures[0]?.score); // 例如 "Open_Palm" 0.65
+
+// 姿态关键点
+await ensureModel("pose_landmarker");
+const pose = await createTask("pose_landmarker", { numPoses: 1 });
+const pr = await processFrame(pose, bitmap);
+console.log(pr.poses[0]?.landmarks.length, pr.poses[0]?.worldLandmarks.length); // 33, 33
+
+// 人脸检测
+await ensureModel("face_detector");
+const detector = await createTask("face_detector", { minFaceDetectionConfidence: 0.5 });
+const dr = await processFrame(detector, bitmap);
+console.log(dr.detections[0]?.boundingBox, dr.detections[0]?.keypoints);
+
+// 人脸关键点（outputFaceBlendshapes / outputFacialTransformationMatrixes 默认 true）
+await ensureModel("face_landmarker");
+const face = await createTask("face_landmarker", { numFaces: 1 });
+const fr = await processFrame(face, bitmap);
+console.log(fr.faces[0]?.landmarks.length);        // 478
+console.log(fr.faces[0]?.blendshapes);             // 52 个 blendshape
+console.log(fr.faces[0]?.transformationMatrix);    // 16 个数（MediaPipe Matrix.data，不转置）
+```
+
+### 选项
+
+`createTask(kind, options?)` —— 选项按任务类型生效；对某类任务有效但与该任务无关的选项会被忽略，取值仍会校验。
+
+| 选项 | 适用任务 | 说明 |
+|---|---|---|
+| `delegate` | 全部 | `"GPU"`（默认）或 `"CPU"`；GPU 失败时自动回退 CPU。 |
+| `warmup` | 全部 | boolean，默认 `true`；创建时跑一帧预热（跳过时 `task.warmupMs` 为 `0`）。 |
+| `cacheModelBytes` | 全部 | boolean，默认 `true`；把模型字节留在内存（约 8 MB/模型），后续同类任务免去 IPC 读取。 |
+| `modelBytes` | 全部 | 非空 `Uint8Array`；直接使用这些字节，跳过磁盘缓存与 `read_model` IPC；优先于 `cacheModelBytes`，不会写入缓存。 |
+| `minTrackingConfidence` | hand、gesture、pose、face landmarker | 数值 0–1。 |
+| `numHands` | hand、gesture | 1–8 的整数；hand 默认 2，gesture 默认 1。 |
+| `minHandDetectionConfidence`、`minHandPresenceConfidence` | hand、gesture | 数值 0–1。 |
+| `numPoses` | pose | 1–8 的整数，默认 1。 |
+| `minPoseDetectionConfidence`、`minPosePresenceConfidence` | pose | 数值 0–1。 |
+| `minFaceDetectionConfidence` | face detector、face landmarker | 数值 0–1；对 `face_detector` 映射到 MediaPipe `minDetectionConfidence`。 |
+| `minFaceSuppressionThreshold` | face detector | 数值 0–1；映射到 MediaPipe `minSuppressionThreshold`。 |
+| `numFaces` | face landmarker | 1–8 的整数，默认 1。 |
+| `minFacePresenceConfidence` | face landmarker | 数值 0–1。 |
+| `outputFaceBlendshapes` | face landmarker | boolean，默认 `true`。 |
+| `outputFacialTransformationMatrixes` | face landmarker | boolean，默认 `true`。 |
+
+计数超出 1–8、阈值超出 0–1、非 boolean 开关、非法 `modelBytes`、非对象 options 或未知 `delegate` 都会以 `MP_INVALID_ARGUMENT` 拒绝。不追踪手部的任务（pose/face）上 `task.numHands` 为 `0`。
+
+### 运行时更新与流控制
 
 ```ts
 import {
   updateTask, pauseStream, resumeStream, streamStats, setStreamSource, streamFrames,
 } from "tauri-plugin-mediapipe";
 
-// 运行时更新阈值 / 数量，不重载模型，也不切换 IMAGE/VIDEO 模式。
+// 运行时更新阈值 / 数量：不重载模型，也不切换 IMAGE/VIDEO 模式。
 await updateTask(task, { numHands: 1, minHandDetectionConfidence: 0.7 });
 
-// 暂停 / 恢复正在跑的流；保持 VIDEO 模式与单调时间戳。
-pauseStream(task);                      // 没有流或已暂停时返回 false
-resumeStream(task);                     // 没有流或未暂停时返回 false
+pauseStream(task);                      // 停掉 RAF，保持 VIDEO 模式与任务时间戳；没有流或已暂停返回 false
+resumeStream(task);                     // 没有流或未暂停返回 false
 console.log(streamStats(task));         // { frames, skippedFrames, fps, avgProcessingMs, lastProcessingMs, lastResultAt, paused, lastError }
-setStreamSource(task, anotherVideo);    // 热切换源：重置视频去重状态，时间戳保持单调
+setStreamSource(task, anotherVideo);    // 热切换源：重置视频去重，时间戳保持单调
 
-// 异步迭代处理结果；与 startStream 共享同一任务只能开一个流的互斥。
 for await (const { result, frameIndex, timestampMs, processingMs } of streamFrames(task, video, {
   maxFps: 24,
-  latestOnly: true,                     // 默认：消费者慢时只保留最新未读结果
+  latestOnly: true,                     // 默认；false 时按顺序最多缓冲 64 帧
   // signal: abortSignal,
 })) {
   if (frameIndex > 100) break;          // break/return() 会停止流并清理
@@ -144,177 +188,114 @@ for await (const { result, frameIndex, timestampMs, processingMs } of streamFram
 }
 ```
 
-`updateTask` 接收 `UpdateTaskOptions` —— `CreateTaskOptions` 中可热更新的子集（数量、阈值、人脸关键点输出开关）。它不会重载模型（不发送 `baseOptions`/`modelAssetBuffer`），也不会切换运行模式；非对象/`null` 选项、仅创建期字段（`delegate`、`warmup`、`cacheModelBytes`、`modelBytes`）或越界值都会以 `MP_INVALID_ARGUMENT` 拒绝，已关闭任务以 `MP_TASK_CLOSED` 拒绝。
+`updateTask` 接收 `UpdateTaskOptions`（`CreateTaskOptions` 中可热更新的子集：数量、阈值、人脸关键点输出开关）。它只调用 MediaPipe `setOptions(partial)` —— 不重载模型、不切换模式；仅创建期字段（`delegate`、`warmup`、`cacheModelBytes`、`modelBytes`）或非法值以 `MP_INVALID_ARGUMENT` 拒绝，已关闭任务以 `MP_TASK_CLOSED` 拒绝。
 
-`streamStats` 返回运行中流的计数器，或该任务 id 上一次停止/失败流的最终快照（按 id 有界的缓存，下次该 id 启动新流或 `dispose()` 时清除）；从未开过流时返回 `null`。`streamFrames` 在首次 `next()` 时启动；`break`/`return()`、`signal` abort、`stopStream(task)` 和任务关闭都会正常结束迭代，而帧/任务错误会以对应的 `MediaPipeError` 拒绝 `next()` 并清理。启动前已 abort 的 signal 会直接得到已结束的迭代器。`latestOnly: true`（默认）时丢弃未读中间结果并计入 `skippedFrames`；`latestOnly: false` 时按顺序缓冲最多 64 帧，超出丢弃最旧帧（同样计入）。任务已在流式处理时调用 `streamFrames`（或反向调用 `startStream`）会以 `MP_STREAM_RUNNING` 拒绝。
+`streamFrames` 在首次 `next()` 时启动；`break`/`return()`、`signal` abort、`stopStream(task)` 或任务关闭都会正常结束迭代，而帧/任务错误会以对应的 `MediaPipeError` 拒绝 `next()` 并清理。启动前已 abort 的 signal 直接返回已结束的迭代器。`latestOnly: true` 丢弃未读的中间结果（计入 `skippedFrames`）；`latestOnly: false` 按顺序最多缓冲 64 帧，超出丢弃最旧的。`streamFrames` 与 `startStream` 共享单流互斥（`MP_STREAM_RUNNING`）。
 
-### 手势 → “Open_Palm”、“Victory”、“Thumb_Up” …
+## API 参考
 
-```ts
-const gesture = await createTask("gesture_recognizer", { numHands: 1 });
-const result = await processFrame(gesture, bitmap);
-
-console.log(result.gestures[0]?.categoryName, result.gestures[0]?.score); // "Open_Palm" 0.65
-```
-
-可以同时存在多个任务（手部 + 手势，或同种两个）；`dispose()` 会在退出时全部关闭。
-
-### 姿态关键点 → 每个姿态 33 个点
-
-```ts
-await ensureModel("pose_landmarker");
-const pose = await createTask("pose_landmarker", {
-  numPoses: 1,                       // 1–8，默认 1
-  minPoseDetectionConfidence: 0.5,   // 可选，0–1 阈值
-  minPosePresenceConfidence: 0.5,
-  minTrackingConfidence: 0.5,
-});
-const poseResult = await processFrame(pose, bitmap);
-for (const p of poseResult.poses) {
-  console.log(p.landmarks.length, p.landmarks[0]?.visibility); // 33 个点；visibility/presence 存在时保留
-  console.log(p.worldLandmarks.length);                        // 33 个世界坐标关键点
-}
-```
-
-使用官方 `pose_landmarker_lite` 模型；本次不暴露姿态分割 mask（`outputSegmentationMasks` 固定为 `false`）。
-
-### 人脸检测 → 检测框 + 类别 + 关键点
-
-```ts
-await ensureModel("face_detector");
-const detector = await createTask("face_detector", {
-  minFaceDetectionConfidence: 0.5,   // 映射到 MediaPipe minDetectionConfidence
-  minFaceSuppressionThreshold: 0.3,  // 映射到 MediaPipe minSuppressionThreshold
-});
-const detectionResult = await processFrame(detector, bitmap);
-for (const d of detectionResult.detections) {
-  console.log(d.boundingBox);       // { originX, originY, width, height, angle? }
-  console.log(d.categories[0]);     // { index, categoryName, displayName?, score }
-  console.log(d.keypoints);         // 归一化 2D 关键点（{ x, y, z: 0 }）
-}
-```
-
-### 人脸关键点 → 478 个点、blendshapes 与变换矩阵
-
-```ts
-await ensureModel("face_landmarker");
-const face = await createTask("face_landmarker", {
-  numFaces: 1,                                // 1–8，默认 1
-  minFaceDetectionConfidence: 0.5,
-  minFacePresenceConfidence: 0.5,
-  minTrackingConfidence: 0.5,
-  outputFaceBlendshapes: true,                // 默认 true；false 则不返回 Face.blendshapes
-  outputFacialTransformationMatrixes: true,   // 默认 true；false 则不返回 Face.transformationMatrix
-});
-const faceResult = await processFrame(face, bitmap);
-const firstFace = faceResult.faces[0];
-console.log(firstFace?.landmarks.length);     // 478 个归一化关键点
-console.log(firstFace?.blendshapes);          // 52 个 blendshape；关闭时为 undefined
-console.log(firstFace?.transformationMatrix); // 16 个数，来自 MediaPipe Matrix.data（不转置）；关闭时为 undefined
-```
-
-五类任务共用同一套 `processFrame` / `startStream` 生命周期、GPU→CPU 回退、预热、模型字节缓存与选项校验。选项按任务类型生效，对某类任务有效但无关的选项会被忽略。
-
-### 模型缓存 —— 查看、强制下载、删除
-
-```ts
-import { init, listModels, downloadModel, removeModel, ensureModel, importModel, createTask } from "tauri-plugin-mediapipe";
-
-const info = await init();
-console.log(info.modelsDir, info.cached);        // 缓存目录 + 已校验的模型名
-
-const models = await listModels();               // 清单 + 缓存状态
-// [{ name, file, sha256, expectedSize, cached, actualSize, path, error }, …]
-
-await removeModel("gesture_recognizer");         // 只动磁盘
-await ensureModel("gesture_recognizer");         // 获准时会重新下载
-
-await downloadModel("hand_landmarker", {
-  onProgress: ({ received, total }) => console.log(received, total),
-});                                              // 强制重新下载
-
-// 离线：导入随应用分发的模型（只动磁盘，SHA256 校验通过才写入）。
-const imported = await importModel("hand_landmarker", "/app/resources/hand_landmarker.task");
-console.log(imported.path, imported.size);
-
-// 自定义 / 更大的兼容模型字节：跳过磁盘缓存与 read_model IPC。
-const custom = await createTask("pose_landmarker", { modelBytes: customPoseTaskBytes });
-```
-
-`ensureModel` 在允许下载时会自动修复损坏缓存；`listModels().error` 可区分 `MP_MODEL_MISSING` 与 `MP_MODEL_CORRUPT`。
-
-`importModel(name, sourcePath)` 会先校验源文件大小与 SHA256，再原子写入缓存，全程不触网（不需要 `allow-download`）。源文件大小/SHA256 不匹配时拒绝为 `MP_MODEL_CORRUPT`，源文件读不到时拒绝为 `MP_IO`，模型名未知时拒绝为 `MP_UNKNOWN_MODEL`。`createTask(kind, { modelBytes })` 直接接收非空 `Uint8Array`，跳过磁盘缓存与 `read_model` IPC（适合离线/自训练 `.task` 或官方更大模型）；这些字节不会写入磁盘或内存缓存，仍需提供与模型匹配的 `kind`。
-
-## API
+### 生命周期与任务
 
 | 导出 | 作用 |
 |---|---|
-| `init(options?)` | 启动引擎并定位 WASM 运行时；失败后可重试；`dispose()` 会重置状态，可再次调用 |
+| `init(options?)` | 启动引擎并定位 WASM 运行时；失败后可重试；`dispose()` 重置状态后可再次调用 |
 | `initInfo()` | 上一次成功 `init()` 的载荷 |
 | `isInitialized()` | 当前是否已完成初始化（初始化前与 `dispose()` 后为 `false`） |
-| `ensureModel(name, opts?)` | 确保模型已缓存，获准时可顺带下载；损坏缓存会自愈 |
+| `createTask(kind, options?)` | 为任意 `ModelName` 创建任务；`options.modelBytes` 跳过缓存与 `read_model` IPC |
+| `processFrame(task, source)` | IMAGE 模式单帧推理，返回 `ResultFor<K>` |
+| `updateTask(task, options)` | 通过 MediaPipe `setOptions(partial)` 热更新任务选项；不重载、不切模式 |
+| `closeTask(task)` | 释放该任务的 WASM 图；之后再调用以 `MP_TASK_CLOSED` 拒绝 |
+| `dispose()` | 关闭所有任务、释放引擎并重置初始化状态 |
+
+### 模型
+
+| 导出 | 作用 |
+|---|---|
+| `ensureModel(name, opts?)` | 确保模型已缓存，获准时可下载；损坏缓存会自愈 |
 | `downloadModel(name, opts?)` | 强制下载；通过 `mediapipe://model-progress` 事件上报进度 |
 | `listModels()` | 返回清单 + 每个模型的缓存状态（只读磁盘） |
 | `removeModel(name)` | 删除已缓存的模型文件（只动磁盘） |
-| `importModel(name, sourcePath)` | 校验大小 + SHA256 后把随应用分发的 manifest 模型文件导入缓存；只动磁盘、不触网（不匹配为 `MP_MODEL_CORRUPT`，读不到为 `MP_IO`，未知模型名为 `MP_UNKNOWN_MODEL`） |
-| `createTask(kind, options?)` | 创建 `hand_landmarker` / `gesture_recognizer` / `pose_landmarker` / `face_detector` / `face_landmarker` 任务；传 `options.modelBytes` 可跳过缓存与 `read_model` IPC |
-| `processFrame(task, source)` | 单帧推理，source 支持任意 `FrameSource`（`HTMLVideoElement`、`HTMLCanvasElement`、`OffscreenCanvas`、`ImageBitmap`、`HTMLImageElement`、`ImageData`、`VideoFrame`） |
-| `updateTask(task, options)` | 通过 MediaPipe `setOptions(partial)` 热更新任务选项（`UpdateTaskOptions`）；不重载模型、不切换模式；先校验（`MP_INVALID_ARGUMENT`），已关闭任务为 `MP_TASK_CLOSED` |
-| `startStream(task, source, cb, opts?)` | 按动画帧推理最新可用的一帧；`opts.onError(e)` 在帧抛错时触发并停止流；`opts.maxFps` 限制帧率；`opts.signal` 在 abort 时停止流 |
-| `stopStream(task)` | 停止该任务的流 |
-| `pauseStream(task)` | 暂停运行中的流（停掉 RAF，保持 VIDEO 模式与任务时间戳）；没有流或已暂停时返回 `false` |
-| `resumeStream(task)` | 恢复已暂停的流（不会重复 `setOptions`）；没有流或未暂停时返回 `false` |
-| `streamStats(task)` | 返回运行中流或该任务 id 上一次停止/失败流的 `StreamStats` 快照，否则 `null` |
-| `setStreamSource(task, source)` | 热切换运行中流的帧源（重置视频时间去重，保持时间戳单调）；没有流时返回 `false` |
-| `streamFrames(task, source, opts?)` | `AsyncIterableIterator<FrameResult<K>>`，与 `startStream` 共享单流互斥；选项 `maxFps`、`signal`、`latestOnly`（默认 `true`；`false` 时最多缓冲 64 帧） |
-| `closeTask(task)` | 释放 WASM 图 |
-| `dispose()` | 关闭所有任务、释放引擎并重置初始化状态 |
+| `importModel(name, sourcePath)` | 校验大小 + SHA256 后把随应用分发的 manifest 模型文件导入缓存；只动磁盘、不触网 |
 
-`createTask` 选项：通用 `delegate`、`warmup`（boolean，默认 `true` —— 创建时跑一帧预热，让首帧更快；跳过时 `task.warmupMs` 为 `0`）、`cacheModelBytes`（boolean，默认 `true` —— 把模型字节留在内存，后续同类任务免去 IPC 读取；设为 `false` 可省内存）、`modelBytes`（非空 `Uint8Array` —— 直接使用这些模型字节，跳过磁盘缓存与 `read_model` IPC；优先于 `cacheModelBytes`，且不会写入内存模型字节缓存）、`minTrackingConfidence`（手部/手势/姿态/人脸关键点）。手部/手势：`numHands`（1–8 的整数；hand 默认 2，gesture 默认 1）、`minHandDetectionConfidence`、`minHandPresenceConfidence`。姿态：`numPoses`（1–8，默认 1）、`minPoseDetectionConfidence`、`minPosePresenceConfidence`。人脸检测：`minFaceDetectionConfidence`（→ MediaPipe `minDetectionConfidence`）、`minFaceSuppressionThreshold`（→ `minSuppressionThreshold`）。人脸关键点：`numFaces`（1–8，默认 1）、`minFaceDetectionConfidence`、`minFacePresenceConfidence`、`outputFaceBlendshapes`（boolean，默认 `true`）、`outputFacialTransformationMatrixes`（boolean，默认 `true`）。计数超出 1–8、阈值超出 0–1、非 boolean 开关、非法 `modelBytes` 或未知 `delegate` 均以 `MP_INVALID_ARGUMENT` 拒绝。不追踪手部的任务（姿态/人脸）上 `task.numHands` 为 `0`。
+### 流
 
-`startStream(task, source, onResult, opts?)` 的 `StartStreamOptions`：`onError?: (e: unknown) => void`（某帧抛错时调用，随后流停止）、`maxFps?: number`（可选帧率上限，默认不限制）、`signal?: AbortSignal`（abort 时停止流；启动前已 abort 会以 `MP_INVALID_ARGUMENT` 拒绝）。
+| 导出 | 作用 |
+|---|---|
+| `startStream(task, source, cb, opts?)` | 按动画帧推理最新可用的一帧；选项 `onError`、`maxFps`、`signal` |
+| `stopStream(task)` | 停止该任务的流（没有流时返回 `false`） |
+| `pauseStream(task)` | 暂停运行中的流（停掉 RAF，保持 VIDEO 模式与时间戳）；没有流或已暂停返回 `false` |
+| `resumeStream(task)` | 恢复已暂停的流（不重复 `setOptions`）；没有流或未暂停返回 `false` |
+| `streamStats(task)` | 运行中或该任务上一次停止/失败流的 `StreamStats` 快照，否则 `null` |
+| `setStreamSource(task, source)` | 热切换运行中流的帧源；没有流返回 `false` |
+| `streamFrames(task, source, opts?)` | `AsyncIterableIterator<FrameResult<K>>`，选项 `maxFps`、`signal`、`latestOnly` |
 
-类型：`HandResult`、`GestureResult`、`PoseResult`、`DetectionResult`、`FaceResult`、`Landmark`、`Category`、`Blendshape`、`CreateTaskOptions`、`UpdateTaskOptions`、`StreamStats`、`StreamFramesOptions`、`FrameResult<K>`、`Task<K>`、`ModelEntry`、`ImportResult`、`InitInfo`、`MediaPipeError`、`ErrorCodes`。`ResultFor<K>` 把每个 `ModelName` 映射到对应结果类型。
+### 值与类型
+
+- 运行期导出：`ErrorCodes`、`MediaPipeError`、`toMediaPipeError`。
+- `ErrorCodes` 映射稳定的 `MP_*` 字符串；所有拒绝都是带 `.code` 与可选 `cause` 的 `MediaPipeError`；`toMediaPipeError(e)` 可以把其他异常归一化。
+- `StartStreamOptions`：`{ onError?: (e: unknown) => void; maxFps?: number; signal?: AbortSignal }`（启动前已 abort 的 `signal` 会以 `MP_INVALID_ARGUMENT` 拒绝 `startStream`）。
+- `StreamFramesOptions`：`{ maxFps?: number; signal?: AbortSignal; latestOnly?: boolean }`。
+- 类型：`ModelName`、`ResultFor<K>`、`HandResult`、`GestureResult`、`PoseResult`、`DetectionResult`、`FaceResult`、`Landmark`、`Category`、`Blendshape`、`CreateTaskOptions`、`UpdateTaskOptions`、`Task<K>`、`StreamStats`、`FrameResult<K>`、`ModelEntry`、`ImportResult`、`InitInfo`、`MediaPipeError`、`ErrorCodes`、`ErrorCode`。
+
+## 模型与离线
+
+模型文件不打进包里（每个 0.2–8 MB）。`ensureModel()` 的解析顺序：应用数据目录里的**本地副本** → **本仓库 GitHub Releases**（仅在授予 `allow-download` 时）→ **MediaPipe 官方模型桶**。下载字节在落盘前做 SHA256 校验；某个源不匹配就跳过，所有源都失败时以 `MP_MODEL_DOWNLOAD_FAILED` 拒绝。本地已缓存文件校验失败才是 `MP_MODEL_CORRUPT`（允许下载时 `ensureModel` 会删掉并重新下载）。完整模型表（含 SHA256 与 URL）见[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md#模型与离线)。
+
+```ts
+import { init, importModel, ensureModel, createTask, listModels, removeModel } from "tauri-plugin-mediapipe";
+
+await init();
+
+// 离线：导入随应用分发的模型（只动磁盘、校验 SHA256，不需要 allow-download）。
+const imported = await importModel("hand_landmarker", "/app/resources/hand_landmarker.task");
+console.log(imported.path, imported.size);       // ImportResult
+
+// 自定义 / 更大的兼容模型字节：跳过磁盘缓存与 read_model IPC。
+const custom = await createTask("pose_landmarker", { modelBytes: customPoseTaskBytes });
+
+const models = await listModels();               // [{ name, file, sha256, expectedSize, cached, actualSize, path, error }, …]
+await removeModel("gesture_recognizer");         // 只动磁盘
+```
+
+`importModel` 在源文件大小/SHA256 不匹配时拒绝为 `MP_MODEL_CORRUPT`，源文件读不到为 `MP_IO`，模型名未知为 `MP_UNKNOWN_MODEL`，`sourcePath` 为空或非字符串为 `MP_INVALID_ARGUMENT`。仍然可以手工把文件复制进 `init()` 返回的 `modelsDir`（manifest 文件名：`hand_landmarker.task`、`gesture_recognizer.task`、`pose_landmarker_lite.task`、`blaze_face_short_range.tflite`、`face_landmarker.task`）。
 
 ## 错误码
 
-所有拒绝都是带稳定 `MP_` 前缀 `code` 的 `MediaPipeError`，按 code 分支即可，不必解析文案。`toMediaPipeError(e)` 可以把其它异常归一化。
-
 | 错误码 | 含义 |
 |---|---|
-| `MP_NOT_INITIALIZED` | 没有调用 `init()` |
-| `MP_INIT_FAILED` | `init()` 连不上 Rust 侧或解析不到 WASM；可安全重试 |
+| `MP_NOT_INITIALIZED` | 没有调用 `init()`（或引擎已被 dispose） |
+| `MP_INIT_FAILED` | `init()` 连不上 Rust 侧或解析不到 WASM 运行时；可安全重试 |
 | `MP_PERMISSION_DENIED` | 被 Tauri capability / 权限拒绝 |
 | `MP_MODEL_MISSING` | 模型未缓存且未请求下载 |
 | `MP_DOWNLOAD_NOT_ALLOWED` | 模型未缓存且缺少 `allow-download` 权限 |
-| `MP_MODEL_DOWNLOAD_FAILED` | 所有来源都失败（仓库 release、官方桶），包括下载内容未通过 SHA256 校验 |
-| `MP_MODEL_CORRUPT` | 本地已缓存文件大小/SHA256 校验失败，或 `importModel` 源文件大小/SHA256 与清单不匹配 —— 允许下载时 `ensureModel` 会自动重下完成自愈 |
-| `MP_UNKNOWN_MODEL` | 不是 `hand_landmarker` / `gesture_recognizer` / `pose_landmarker` / `face_detector` / `face_landmarker` 之一 |
+| `MP_MODEL_DOWNLOAD_FAILED` | 所有来源都失败，包括下载内容未通过 SHA256 校验 |
+| `MP_MODEL_CORRUPT` | 本地已缓存文件或 `importModel` 源文件大小/SHA256 校验失败 |
+| `MP_UNKNOWN_MODEL` | 不是五个模型名之一 |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | id 不存在 / 任务已关闭 |
 | `MP_STREAM_RUNNING` | 任务正在流式处理时调用 `processFrame`，或同一任务重复开流 |
-| `MP_STREAM_NOT_RUNNING` | 内部 VIDEO 模式不匹配（不是“流已暂停”） |
-| `MP_INVALID_ARGUMENT` | 选项非法：`numHands` / `numPoses` / `numFaces`（1–8 的整数）、`delegate`、任意置信度阈值（0–1）、非 boolean 开关（`warmup`、`cacheModelBytes`、`outputFaceBlendshapes`、`outputFacialTransformationMatrixes`）、不是非空 `Uint8Array` 的 `modelBytes`、空或非字符串的 `importModel` `sourcePath`、非法 `startStream`/`streamFrames` 选项（`maxFps`、`latestOnly`、`signal`）、传给 `startStream` 且启动前已 abort 的 `signal`，或 `updateTask` 选项为 null/非对象、包含仅创建期字段（`delegate`、`warmup`、`cacheModelBytes`、`modelBytes`）或值非法 |
+| `MP_STREAM_NOT_RUNNING` | 内部 VIDEO 模式不匹配（不是"流已暂停"） |
+| `MP_INVALID_ARGUMENT` | 选项/参数非法 —— 见[选项](#选项)；包括非法 `modelBytes`/`sourcePath`、非法流选项、已 abort 的 `signal` 与非法 `updateTask` 选项 |
 | `MP_ENGINE_INIT_FAILED` | GPU **与** CPU 两种 delegate 都启动失败 |
 | `MP_IO` / `MP_UNKNOWN` | 文件系统错误 / 上面没归一化的其他错误 |
 
-完整冻结列表见 [docs/api-stability.md §3](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md#3-mp_-error-codes)。
+完整冻结列表：[docs/api-stability.md §3](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md#3-mp_-error-codes)。
 
 ## 平台支持
 
 | 平台 | WebView | 状态 |
 |---|---|---|
-| macOS | WKWebView | 已验证 —— Apple Silicon，GPU delegate：640×480 单帧中位约 11 ms，视频流约 55 fps（示例实测，条件见 [docs/e2e-probe.md](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/e2e-probe.md)） |
-| Windows | WebView2 | CI 已验证（`windows-latest`，CPU delegate，共享 runner 上约 74 ms/帧、约 14 fps） |
+| macOS | WKWebView | 已验证 —— Apple Silicon，GPU delegate：640×480 单帧中位约 11 ms、视频流约 55 fps |
+| Windows | WebView2 | CI 已验证（`windows-latest`，CPU delegate，共享 runner 约 74 ms/帧、约 14 fps） |
 | Linux | WebKitGTK | 尚未验证；无头 CI WebKitGTK 没有 WebGL 上下文。同时内置 SIMD 与 no-SIMD 两套 WASM，老 WebView 也能启动（GPU 可能回退 CPU） |
 
 ## 说明
 
 - **只做推理。** 开摄像头是应用自己的事 —— `getUserMedia` 在 WKWebView 里不可靠；推荐在 Rust 侧用 `nokhwa` 采集，再把帧喂给 `processFrame` 或 `<canvas>`。
 - **隐私。** 没有任何一帧离开本机；唯一的联网行为是可选的模型下载，`importModel` 与 `createTask({ modelBytes })` 完全离线可用。
-- **WASM 运行时。** `init()` 会探测 WebAssembly SIMD，选用 `vision_wasm_internal.*` 或 `vision_wasm_nosimd_internal.*`；两套都在包里。想自己托管时传 `{ wasmBasePath }`。
-- **模型。** 五个 manifest 模型均使用官方默认版本（float16；pose 为 lite 版）；本次不暴露姿态分割 mask。`importModel(name, sourcePath)` 可离线导入随应用分发的 manifest 模型文件；兼容的自定义 `.task` 字节可传给 `createTask(kind, { modelBytes })`。
+- **WASM 运行时。** `init()` 探测 WebAssembly SIMD，选用 `vision_wasm_internal.*` 或 `vision_wasm_nosimd_internal.*`；两套都在包里。想自己托管时传 `{ wasmBasePath }`。
+- **姿态 mask。** 本次不暴露（`outputSegmentationMasks` 固定为 `false`）；五个模型均使用官方默认版本（float16；pose 为 lite 版）。
 
-完整文档、架构决策（ADR-0001：WASM in WebView）、摄像头方案与基准数据：**[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [English docs](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.md) · [本包英文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md)
+完整文档、架构决策（ADR-0001：WASM in WebView）、摄像头方案与基准数据：**[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [English README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.md) · [本包英文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md)
 
 ## 许可
 
