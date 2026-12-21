@@ -156,9 +156,11 @@ jobs:
           # `cargo package` leaves the .crate file behind, not an unpacked
           # directory — unpack it ourselves and compile exactly what would
           # be uploaded.
+          version="${{ steps.meta.outputs.version }}"
+          rm -rf target/package/verify
           mkdir -p target/package/verify
-          tar -xzf target/package/tauri-plugin-mediapipe-*.crate -C target/package/verify
-          cd target/package/verify/tauri-plugin-mediapipe-*/
+          tar -xzf "target/package/tauri-plugin-mediapipe-${version}.crate" -C target/package/verify
+          cd "target/package/verify/tauri-plugin-mediapipe-${version}"
           cargo build
 
   publish-crate:
