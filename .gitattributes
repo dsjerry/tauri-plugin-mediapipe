@@ -1,0 +1,2 @@
+# Keep text files LF on every platform: Windows checkouts must not turn
+text=auto eol=lf
