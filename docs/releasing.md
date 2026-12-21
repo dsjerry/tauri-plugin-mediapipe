@@ -265,8 +265,11 @@ registries in a state where an installed app silently breaks.
    versions are immutable (a bad release can only be yanked) while npm can
    still be retracted. The npm dist-tag is chosen by the workflow: a
    pre-release version (`1.0.0-rc.2`) goes to `next`, a final version to
-   `latest` — so a plain `npm install tauri-plugin-mediapipe` never hands out
-   an RC.
+   `latest`. While there is no stable release yet, a verified RC should also be
+   promoted to `latest` (rc.2 was moved to `latest` after release so a plain
+   `npm install tauri-plugin-mediapipe` never lands on the deprecated
+   `0.1.0-alpha.3`); once a stable version exists, pre-releases update only
+   `next` and leave `latest` on the stable release.
 4. **Move the `latest` dist-tag** when the final 1.0.0 ships (for a version
    without a pre-release suffix the workflow already does this). Deprecate the
    old alpha line at the same time (or earlier once `@next` carries rc.2; it
@@ -281,7 +284,7 @@ registries in a state where an installed app silently breaks.
    - [ ] `npm dist-tag add tauri-plugin-mediapipe@1.0.0 latest` (workflow sets
          `latest` automatically for a non-prerelease version; keep as a check)
    - [ ] `npm deprecate tauri-plugin-mediapipe@0.1.0-alpha.3 "…"` (above) —
-         can also be done right after rc.2 is verified on `@next`
+         done for rc.2; `latest`/`next` both point at `1.0.0-rc.2` until 1.0.0 ships
    - [ ] Verify the GitHub Release exists, is marked pre-release for `rc.N`,
          and has all **five** model assets attached (§7)
    - [ ] Verify `npm view tauri-plugin-mediapipe@1.0.0 dist-tags` and

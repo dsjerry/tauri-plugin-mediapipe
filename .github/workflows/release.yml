@@ -78,9 +78,10 @@ jobs:
         run: |
           version="$(node -p "require('./guest-js/package.json').version")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          # A pre-release (1.0.0-rc.2) must not land on the `latest`
-          # dist-tag, otherwise `npm install tauri-plugin-mediapipe` would
-          # hand the RC to every user.
+          # A pre-release (1.0.0-rc.N) is published to the `next` dist-tag, so
+          # a stable `latest` release is never overwritten by an RC. While no
+          # stable release exists yet, a verified RC may additionally be moved
+          # to `latest` by hand (see docs/releasing.md).
           case "$version" in
             *-*) tag="next" ;;
             *)   tag="latest" ;;

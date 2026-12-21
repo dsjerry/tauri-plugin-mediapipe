@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **Status: release candidate `1.0.0-rc.2`.** Published on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and npm under the **`next`** dist-tag (`latest` is still `0.1.0-alpha.3`, which lacks the model-management API). Verified on macOS and Windows CI; Linux is not verified yet — the Linux E2E probe is an experimental, non-blocking CI job because headless WebKitGTK has no WebGL context — see [Platform support](#platform-support).
+> **Status: release candidate `1.0.0-rc.2`.** Published on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and npm (`latest` and `next` both point at `1.0.0-rc.2`; the old `0.1.0-alpha.3` is deprecated). Verified on macOS and Windows CI; Linux is not verified yet — the Linux E2E probe is an experimental, non-blocking CI job because headless WebKitGTK has no WebGL context — see [Platform support](#platform-support).
 >
 > Docs: [CHANGELOG](./CHANGELOG.md) · [API stability](./docs/api-stability.md) · [Releasing](./docs/releasing.md) · [Migration 0.1.0-alpha.3 → 1.0](./docs/migration-0.1.0-alpha.3-to-1.0.md) · [e2e probe](./docs/e2e-probe.md) · [ADR-0001](./docs/adr-0001-engine-path.md)
 

@@ -7,7 +7,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **当前状态：发布候选版 `1.0.0-rc.2`。** 已发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe)，npm 侧在 **`next`** dist-tag 下（`latest` 仍是 `0.1.0-alpha.3`，缺少模型管理 API）。已在 macOS 与 Windows CI 验证；Linux 尚未验证 —— Linux E2E 探针在 CI 中是实验性、非阻断 job（无头 WebKitGTK 拿不到 WebGL 上下文）—— 详见[平台支持](#平台支持)。
+> **当前状态：发布候选版 `1.0.0-rc.2`。** 已发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe)，npm 的 `latest` 与 `next` 都指向 `1.0.0-rc.2`（旧版 `0.1.0-alpha.3` 已弃用）。已在 macOS 与 Windows CI 验证；Linux 尚未验证 —— Linux E2E 探针在 CI 中是实验性、非阻断 job（无头 WebKitGTK 拿不到 WebGL 上下文）—— 详见[平台支持](#平台支持)。
 >
 > 文档：[CHANGELOG](./CHANGELOG.md) · [API 稳定性](./docs/api-stability.md) · [发布流程](./docs/releasing.md) · [迁移指南 0.1.0-alpha.3 → 1.0](./docs/migration-0.1.0-alpha.3-to-1.0.md) · [e2e 探针](./docs/e2e-probe.md) · [ADR-0001](./docs/adr-0001-engine-path.md)
 
