@@ -9,19 +9,39 @@ export const MAX_CLOSED_IDS = 512;
 /** Per-task serial queue: runs one async operation at a time, in call order. */
 export interface SerialQueue {
   run<T>(fn: () => Promise<T> | T): Promise<T>;
+  /** Number of operations currently running or waiting to run. */
+  readonly pending: number;
+  /** True while an operation is running or queued. */
+  readonly busy: boolean;
 }
 
 export function createSerialQueue(): SerialQueue {
   let tail: Promise<unknown> = Promise.resolve();
+  let pending = 0;
+  const settle = () => {
+    pending--;
+  };
   return {
     run<T>(fn: () => Promise<T> | T): Promise<T> {
+      // Count the operation from the moment it is enqueued so callers can see
+      // a queued-but-not-yet-started mutation as busy too.
+      pending++;
       const result = tail.then(() => fn());
       // A rejected operation must not wedge the queue.
       tail = result.then(
         () => undefined,
         () => undefined,
       );
+      // Registered before `result` is returned, so any caller awaiting it sees
+      // `busy === false` on resume. The derived promise never rejects.
+      result.then(settle, settle);
       return result;
+    },
+    get pending() {
+      return pending;
+    },
+    get busy() {
+      return pending > 0;
     },
   };
 }

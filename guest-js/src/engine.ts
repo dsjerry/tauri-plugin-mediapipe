@@ -289,12 +289,18 @@ function runDetect<K extends ModelName>(entry: Entry, frame: FrameSource): Resul
   return getAdapter(entry.kind).detectImage(entry.task, frame) as ResultFor<K>;
 }
 
+/** True while a queued/running mutation (updateTask/setMode/close) holds the entry. */
+function entryBusy(entry: Entry): boolean {
+  return entry.queue?.busy === true;
+}
+
 /** Single frame, IMAGE mode. */
 export async function detectOnce<K extends ModelName>(entry: Entry, frame: FrameSource): Promise<ResultFor<K>> {
   if (entry.closed) throw closedError();
-  // Already in IMAGE mode: run synchronously, without an extra microtask window
-  // in which closeEntry() could slip in.
-  if (entry.mode === "IMAGE") {
+  // Already in IMAGE mode with an idle queue: run synchronously, without an
+  // extra microtask window in which closeEntry() could slip in. A queued or
+  // running mutation (e.g. updateTask awaiting setOptions) must drain first.
+  if (entry.mode === "IMAGE" && !entryBusy(entry)) {
     return runDetect<K>(entry, frame);
   }
   return entry.queue.run(async () => {
