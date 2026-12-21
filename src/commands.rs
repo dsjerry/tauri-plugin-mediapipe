@@ -220,7 +220,7 @@ pub async fn ensure_model<R: Runtime>(app: AppHandle<R>, name: &str) -> MpResult
     Ok(status_for(info, path, "cached", None))
 }
 
-/// Downloads (this repo's Releases first, official bucket second), verifies and
+/// Downloads (from the official MediaPipe model bucket), verifies and
 /// writes atomically. Guarded by the separate `allow-download` permission.
 /// `force` re-downloads even when a verified copy exists. Concurrent calls for
 /// the same model download once; the rest see `cached`.

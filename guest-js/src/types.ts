@@ -291,7 +291,7 @@ export interface DownloadProgress {
 export interface ModelStatus {
   name: ModelName;
   status: "cached" | "downloaded";
-  /** Where the bytes came from when downloaded: this repo's release or the official bucket. */
+  /** Where the bytes came from when downloaded: currently always the official MediaPipe bucket. */
   source: "release" | "official" | null;
   path: string;
   size: number;

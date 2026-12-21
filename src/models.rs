@@ -1,8 +1,8 @@
 //! Model manifest, verification, download and on-disk cache.
 //!
-//! Resolution order (see README): local copy → this repo's GitHub Releases →
-//! official MediaPipe bucket. Every file is verified against a pinned SHA256
-//! before it is written; nothing is cached on mismatch.
+//! Resolution order (see README): local copy → the official MediaPipe model
+//! bucket. Every file is verified against a pinned SHA256 before it is written;
+//! nothing is cached on mismatch.
 //!
 //! Hashing an 8 MB file on every command is wasteful, so a successful
 //! verification is remembered for as long as the file's `(size, mtime)` pair
@@ -31,10 +31,6 @@ pub struct ModelInfo {
     pub size: u64,
     pub official_url: &'static str,
 }
-
-/// Rolling tag holding the model assets of this repo's Releases.
-const RELEASES_BASE: &str =
-    "https://github.com/dsjerry/tauri-plugin-mediapipe/releases/download/models";
 
 pub const MODELS: &[ModelInfo] = &[
     ModelInfo {
@@ -334,12 +330,11 @@ pub(crate) fn hex_for_test(bytes: &[u8]) -> String {
     hex(bytes)
 }
 
-/// Download sources in priority order: this repo's Releases first, official bucket second.
+/// Download sources: the official MediaPipe model bucket. Model files are not
+/// mirrored on GitHub Releases (they are redistributed by Google under their
+/// own terms).
 fn sources(info: &ModelInfo) -> Vec<(&'static str, String)> {
-    vec![
-        ("release", format!("{RELEASES_BASE}/{}", info.file)),
-        ("official", info.official_url.to_string()),
-    ]
+    vec![("official", info.official_url.to_string())]
 }
 
 #[derive(Debug)]
@@ -1403,9 +1398,10 @@ mod tests {
     }
 
     #[test]
-    fn release_url_comes_before_official() {
+    fn official_bucket_is_the_only_download_source() {
         let s = sources(&MODELS[0]);
-        assert!(s[0].1.starts_with(RELEASES_BASE));
-        assert!(s[1].1.starts_with("https://storage.googleapis.com/"));
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].0, "official");
+        assert_eq!(s[0].1, MODELS[0].official_url);
     }
 }

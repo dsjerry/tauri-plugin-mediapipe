@@ -51,9 +51,11 @@ const notes = `${section}
 
 ---
 
-## Model assets
+## Model checksums
 
-All five manifest models are attached to this release. Verify a download with
+Model files are not attached to this release; \`ensureModel()\` downloads them
+from the official MediaPipe model bucket (or use \`importModel\` /
+\`createTask({ modelBytes })\` for offline use). Verify a download with
 \`shasum -a 256 <file>\` (or \`Get-FileHash -Algorithm SHA256 <file>\` on Windows)
 against these pinned values (identical to \`src/models.rs\`):
 

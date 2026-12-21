@@ -239,7 +239,7 @@ for await (const { result, frameIndex, timestampMs, processingMs } of streamFram
 
 ## Models & offline
 
-Model files are not bundled (0.2–8 MB each). `ensureModel()` resolves them in order: **local copy** in the app data dir → **this repo's GitHub Releases** (only with `allow-download`) → **official MediaPipe bucket**. Downloaded bytes are SHA256-verified before being written; a mismatching source is skipped, and if every source fails the call rejects with `MP_MODEL_DOWNLOAD_FAILED`. A locally cached file that fails verification yields `MP_MODEL_CORRUPT` (`ensureModel` removes it and re-downloads when allowed). On the Rust side downloads honour `HTTPS_PROXY` / `HTTP_PROXY` and the system root certificate store (corporate proxies / self-signed CAs), and the overall download deadline is generous with a 180 s minimum per source (so an 8 MB model gets at least 180 s); `NO_PROXY` is not parsed by the underlying ureq 2 client. Full model table with SHA256 and URLs: [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#models--offline).
+Model files are not bundled (0.2–8 MB each) and are not mirrored on GitHub Releases. `ensureModel()` resolves them in order: **local copy** in the app data dir → **official MediaPipe bucket** (only with `allow-download`). Downloaded bytes are SHA256-verified before being written; a mismatch or failed download rejects with `MP_MODEL_DOWNLOAD_FAILED`. A locally cached file that fails verification yields `MP_MODEL_CORRUPT` (`ensureModel` removes it and re-downloads when allowed). On the Rust side downloads honour `HTTPS_PROXY` / `HTTP_PROXY` and the system root certificate store (corporate proxies / self-signed CAs), and the overall download deadline is generous with a 180 s minimum (so an 8 MB model gets at least 180 s); `NO_PROXY` is not parsed by the underlying ureq 2 client. If the bucket is unreachable, configure a proxy or bundle the files with `importModel` / `createTask({ modelBytes })`. Full model table with SHA256 and URLs: [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#models--offline).
 
 ```ts
 import { init, importModel, ensureModel, createTask, listModels, removeModel } from "tauri-plugin-mediapipe";
@@ -268,7 +268,7 @@ await removeModel("gesture_recognizer");         // disk only
 | `MP_PERMISSION_DENIED` | A Tauri capability/permission rejected the command |
 | `MP_MODEL_MISSING` | Model not cached and no download requested |
 | `MP_DOWNLOAD_NOT_ALLOWED` | Model not cached and `allow-download` is missing |
-| `MP_MODEL_DOWNLOAD_FAILED` | Every source failed, including downloaded bytes that failed SHA256 verification |
+| `MP_MODEL_DOWNLOAD_FAILED` | The download failed or the downloaded bytes failed SHA256 verification |
 | `MP_MODEL_CORRUPT` | A locally cached file or an `importModel` source failed size/SHA256 verification |
 | `MP_UNKNOWN_MODEL` | Not one of the five model names |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown id / task already closed |

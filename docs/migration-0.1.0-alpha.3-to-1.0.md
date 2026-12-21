@@ -47,7 +47,7 @@ Rust 与 npm 必须同版本：`init()` 返回的 `InitInfo.version` 是 **Rust 
 ```
 
 - **`mediapipe:default` 覆盖的本地能力变多了**：`allow-init`、`allow-ensure-model`、`allow-read-model`、`allow-list-models`、`allow-remove-model`、`allow-import-model`（即除联网下载外的全部磁盘操作）。使用 1.0 的 `listModels` / `removeModel` / `importModel` 时不需要额外授权。
-- **`mediapipe:allow-download` 仍是唯一联网权限**（允许 `download_model`；下载源顺序为本地缓存 → 本仓库 GitHub Releases → 官方 MediaPipe 模型桶）。删除它后插件完全离线：只能使用本地缓存、`importModel` 或 `modelBytes`。
+- **`mediapipe:allow-download` 仍是唯一联网权限**（允许 `download_model`；下载源为本地缓存 → 官方 MediaPipe 模型桶；模型文件不再在 GitHub Releases 上镜像）。删除它后插件完全离线：只能使用本地缓存、`importModel` 或 `modelBytes`。
 - `mediapipe:allow-download-model` 是 `download_model` 命令的自动生成名别名（与 `allow-download` 等价），文档推荐 `mediapipe:allow-download`；`deny-*` 变体同样存在。
 - 推理（`createTask` / `processFrame` / 流 / `updateTask`）完全在 WebView 内执行，**不需要任何权限**；插件也没有摄像头权限需求（摄像头由应用自己负责）。
 
@@ -189,7 +189,7 @@ for await (const { result, timestampMs, frameIndex, processingMs } of
 
 ### 完全离线配方
 
-1. 在联网机器领取五个模型文件（本仓库 `models` release 或官方 MediaPipe 模型桶），核对 SHA256；
+1. 在联网机器领取五个模型文件（从官方 MediaPipe 模型桶或本仓库之外的镜像），核对 SHA256；
 2. 有两种分发方式（任选其一）：
    - **随应用打包**：把文件放进应用资源目录，首次启动时对每个模型调用 `importModel(name, bundledPath)`；
    - **直接预置缓存**：把文件复制到 `<app_data_dir>/mediapipe/models/`（文件名必须与清单一致），或直接复制到 `init()` 返回的 `modelsDir`；

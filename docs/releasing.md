@@ -24,8 +24,8 @@ The release history is in [`../CHANGELOG.md`](../CHANGELOG.md).
 | Rust crate `tauri-plugin-mediapipe` | the repository root | crates.io |
 | npm package `tauri-plugin-mediapipe` | `guest-js/` | npm (registry) |
 | Git tag `v<version>` | the release commit | GitHub |
-| GitHub Release | the tag | GitHub, with the model assets attached |
-| Model assets `*.task` | this repository's `models` rolling tag | attached to the GitHub Release |
+| GitHub Release | the tag | GitHub, with generated release notes (no model files attached) |
+| Model files `*.task` / `*.tflite` | the official MediaPipe model bucket | not redistributed by this repository |
 
 ---
 
@@ -122,9 +122,10 @@ The release history is in [`../CHANGELOG.md`](../CHANGELOG.md).
    | `face_detector` | `blaze_face_short_range.tflite` | 229,746 B (≈ 224 KiB) | `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f` |
    | `face_landmarker` | `face_landmarker.task` | 3,758,596 B (≈ 3.6 MiB) | `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff` |
 
-   The same pinned SHA256 values are attached to the GitHub Release
-   (automatically, see §4 step 5) — a user must be able to verify a downloaded
-   `.task` file against the value in the manifest, the README table and the
+   The same pinned SHA256 values are written into the GitHub Release notes
+   (automatically, see §4 step 5) for verification — the model files themselves
+   are not attached or redistributed. A user must be able to verify a
+   downloaded file against the value in the manifest, the README table and the
    release notes. `node scripts/check-docs.mjs` checks the READMEs,
    `docs/releasing.md` and `docs/e2e-probe.md` against `src/models.rs`.
 
@@ -221,10 +222,10 @@ Rules that bite:
   tag whose commit is not an ancestor of `origin/main` (it runs `git fetch
   origin main` and `git merge-base --is-ancestor HEAD origin/main`).
 * `github-release` creates (or updates) the GitHub Release from the changelog
-  section, downloads the five model assets from the rolling `models` release,
-  verifies their SHA256 against `src/models.rs`, attaches them and uploads the
-  release notes with the model SHA256 table. It only runs for tag refs, so a
-  `workflow_dispatch` dry run never touches Releases.
+  section and the model SHA256 table generated from `src/models.rs`. No model
+  files are attached: model files are downloaded at runtime from the official
+  MediaPipe model bucket and are not redistributed by this repository. It only
+  runs for tag refs, so a `workflow_dispatch` dry run never touches Releases.
 * `npm publish` is **asynchronous**: the CLI prints *"Your package is being
   processed and may take a few minutes to become available"* and exits 0
   before the version shows up in the registry. Check it with
@@ -286,23 +287,21 @@ registries in a state where an installed app silently breaks.
    - [ ] `npm deprecate tauri-plugin-mediapipe@0.1.0-alpha.3 "…"` (above) —
          done for rc.2; `latest`/`next` both point at `1.0.0-rc.2` until 1.0.0 ships
    - [ ] Verify the GitHub Release exists, is marked pre-release for `rc.N`,
-         and has all **five** model assets attached (§7)
+         and its notes include the five model SHA256 values (§7) — no model
+         files are attached
    - [ ] Verify `npm view tauri-plugin-mediapipe@1.0.0 dist-tags` and
          `cargo search tauri-plugin-mediapipe` after registry propagation
 5. **The GitHub Release is created automatically by the workflow** for tag
    refs (`github-release` job, §7): it extracts the `CHANGELOG.md` section for
-   this version, downloads the five model files from the rolling `models`
-   release, verifies their SHA256 against `src/models.rs`, creates the release
-   (`--prerelease` when the version contains `-`) or edits its notes if it
-   already exists, and uploads the five files with `--clobber`. **Still verify
-   the result** after the run: release notes present, five assets attached,
-   SHA256 values match `src/models.rs`. The rolling `models` release must
-   already carry all five manifest files (`models` tag); if an asset is
-   missing the job fails before creating the release.
+   this version, appends the pinned model SHA256 table from `src/models.rs`,
+   creates the release (`--prerelease` when the version contains `-`) or edits
+   its notes if it already exists. No model files are uploaded or attached.
+   **Still verify the result** after the run: release notes present with the
+   five checksums, no model attachments.
 6. **Announce**: the changelog section, the release page, and the README
    status line.
 
-Summary: **tag -> CI (crates.io -> npm -> GitHub Release with 5 model assets) -> announce.**
+Summary: **tag -> CI (crates.io -> npm -> GitHub Release with notes + model checksums) -> announce.**
 
 ### Why `--no-verify`
 
@@ -423,28 +422,29 @@ bump both halves, update the changelog, tag, crates.io, npm, GitHub Release.
 
 For the tag `v<version>`, the `github-release` job in `release.yml` creates a
 **pre-release** (a release candidate is not a stable release; `--prerelease` is
-added when the version contains `-`) and attaches the five model assets,
-verifying each SHA256 against `src/models.rs` first. The release contains:
+added when the version contains `-`) with release notes generated from
+`CHANGELOG.md` plus the pinned model SHA256 table from `src/models.rs`.
+
+**No model files are attached to the release.** The `.task`/`.tflite` files are
+downloaded at runtime from the official MediaPipe model bucket; this repository
+no longer mirrors or redistributes them. The rolling `models` release was
+removed.
+
+The release contains:
 
 * The release notes: the `CHANGELOG.md` section for this version.
-* The five model assets, attached to the release:
-  * `hand_landmarker.task` — SHA256
-    `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1`
-  * `gesture_recognizer.task` — SHA256
-    `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482`
-  * `pose_landmarker_lite.task` — SHA256
-    `59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a`
-  * `blaze_face_short_range.tflite` — SHA256
-    `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f`
-  * `face_landmarker.task` — SHA256
-    `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`
-* The same five SHA256 values written into the release notes, so a user can
-  verify a download with `shasum -a 256 hand_landmarker.task` without leaving
-  the release page. The values must equal the manifest in `src/models.rs` and
-  the tables in the READMEs — if they diverge, the plugin rejects the file
-  with `MP_MODEL_CORRUPT`.
+* The five pinned model SHA256 values (for verifying downloads — a mismatch is
+  rejected with `MP_MODEL_DOWNLOAD_FAILED`, and a locally cached mismatch with
+  `MP_MODEL_CORRUPT`). The values must equal the manifest in `src/models.rs`
+  and the tables in the READMEs:
+  * `hand_landmarker.task` — `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1`
+  * `gesture_recognizer.task` — `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482`
+  * `pose_landmarker_lite.task` — `59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a`
+  * `blaze_face_short_range.tflite` — `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f`
+  * `face_landmarker.task` — `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`
 * Links to the npm package and the crates.io crate page for this version.
 
-The plugin's download order is *local copy → this repository's Releases →
-the official MediaPipe bucket*, so the assets attached to this release are the
-first network source a fresh install tries.
+The plugin's download order is *local copy (cache, `importModel`, or
+`createTask({ modelBytes })`) → the official MediaPipe model bucket*.
+Restricted networks should configure `HTTPS_PROXY`/`HTTP_PROXY` or bundle the
+model files with `importModel`.

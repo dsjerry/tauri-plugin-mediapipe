@@ -246,17 +246,16 @@ Several tasks (hand + gesture, or two of a kind) can live at once. `closeTask(ta
 
 ## Models & offline
 
-Model files are not bundled with either package. `ensureModel()` resolves them in this order:
+Model files are not bundled with either package and are not mirrored on GitHub Releases. `ensureModel()` resolves them in this order:
 
 1. **Local copy** in the app data dir → used as-is (works fully offline).
-2. **This repo's GitHub Releases** — only with the `allow-download` permission.
-3. **Official MediaPipe model bucket** — fallback if the release asset is unavailable.
+2. **Official MediaPipe model bucket** — only with the `allow-download` permission.
 
-Downloaded bytes are verified against the pinned SHA256 before anything is written: a source whose bytes do not match is skipped and the next source is tried; if **every** source fails, the call rejects with `MP_MODEL_DOWNLOAD_FAILED`. A **locally cached** file that fails size or SHA256 verification instead yields `MP_MODEL_CORRUPT` (`ensureModel` removes it and re-downloads when downloads are allowed).
+Downloaded bytes are verified against the pinned SHA256 before anything is written; a mismatch or a failed download rejects with `MP_MODEL_DOWNLOAD_FAILED`. A **locally cached** file that fails size or SHA256 verification instead yields `MP_MODEL_CORRUPT` (`ensureModel` removes it and re-downloads when downloads are allowed).
 
 Verification results are cached **per process**: an unchanged file (size, modification time, inode/change time) is hashed at most once per run, so repeated `ensureModel` / `createTask` calls do not re-hash 8 MB. The cache is not persisted, so a cold start re-verifies each cached model once (~4 ms per 8 MB model).
 
-On the Rust side, model downloads honour the standard `HTTPS_PROXY` / `HTTP_PROXY` environment variables and trust the system root certificate store (useful behind a corporate proxy or a self-signed CA). The overall download deadline is generous and scales with the file size, with a 180 s minimum per source (so an 8 MB model gets at least 180 s). `NO_PROXY` is not parsed by the underlying ureq 2 client and is not supported.
+On the Rust side, model downloads honour the standard `HTTPS_PROXY` / `HTTP_PROXY` environment variables and trust the system root certificate store (useful behind a corporate proxy or a self-signed CA). The overall download deadline is generous and scales with the file size, with a 180 s minimum per source (so an 8 MB model gets at least 180 s). `NO_PROXY` is not parsed by the underlying ureq 2 client and is not supported. If the official bucket is slow or unreachable, configure a proxy or ship the models with your app via `importModel` / `createTask({ modelBytes })` (fully offline).
 
 | Model | File | Size |
 |---|---|---|
@@ -364,7 +363,7 @@ Every rejection is a `MediaPipeError` with a stable `MP_*` code — branch on th
 | `MP_PERMISSION_DENIED` | A Tauri capability/permission rejected the command. |
 | `MP_MODEL_MISSING` | Model not cached and download was not requested. |
 | `MP_DOWNLOAD_NOT_ALLOWED` | Model not cached and the `mediapipe:allow-download` permission is missing. |
-| `MP_MODEL_DOWNLOAD_FAILED` | Every download source failed, including bytes that failed SHA256 verification. |
+| `MP_MODEL_DOWNLOAD_FAILED` | The download failed or the downloaded bytes failed SHA256 verification. |
 | `MP_MODEL_CORRUPT` | A locally cached file failed size/SHA256 verification, or an `importModel` source file did not match the manifest. `ensureModel` self-heals by re-downloading when allowed. |
 | `MP_UNKNOWN_MODEL` | Not one of the five model names. |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | Unknown task id / task already closed. |

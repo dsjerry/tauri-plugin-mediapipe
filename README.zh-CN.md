@@ -246,17 +246,16 @@ console.log(first?.transformationMatrix);     // 16 个数，来自 MediaPipe Ma
 
 ## 模型与离线
 
-模型文件不随任何一个包分发。`ensureModel()` 按以下顺序获取：
+模型文件不随任何一个包分发，也不在 GitHub Releases 上镜像。`ensureModel()` 按以下顺序获取：
 
 1. 应用数据目录里**已有的本地副本** → 直接用（完全离线可用）。
-2. **本仓库的 GitHub Releases** —— 仅在授予 `allow-download` 权限时。
-3. **MediaPipe 官方模型桶** —— release 资源不可用时的兜底。
+2. **MediaPipe 官方模型桶** —— 仅在授予 `allow-download` 权限时。
 
-下载得到的字节在落盘前会比对固定的 SHA256：某个源不匹配就跳过并尝试下一个源；**所有**源都失败时返回 `MP_MODEL_DOWNLOAD_FAILED`。**本地已缓存**的文件大小或 SHA256 校验失败才是 `MP_MODEL_CORRUPT`（允许下载时 `ensureModel` 会删掉坏文件并重新下载完成自愈）。
+下载得到的字节在落盘前会比对固定的 SHA256；校验不匹配或下载失败返回 `MP_MODEL_DOWNLOAD_FAILED`。**本地已缓存**的文件大小或 SHA256 校验失败才是 `MP_MODEL_CORRUPT`（允许下载时 `ensureModel` 会删掉坏文件并重新下载完成自愈）。
 
 校验结果按**进程内缓存**：状态未变的文件（大小、修改时间、inode / 变更时间）每次运行最多哈希一次，因此重复调用 `ensureModel` / `createTask` 不会反复哈希 8 MB。该缓存不落盘，冷启动时每个已缓存模型仍会校验一次（每个 8 MB 模型约 4 ms）。
 
-Rust 侧模型下载支持标准 `HTTPS_PROXY` / `HTTP_PROXY` 环境变量，并使用系统根证书（适合企业代理或自签名 CA 场景）。下载总超时更宽容，按文件大小缩放且每个源至少有 180 s（8 MB 模型至少 180 s）。底层 ureq 2 不解析 `NO_PROXY`，因此不支持 `NO_PROXY`。
+Rust 侧模型下载支持标准 `HTTPS_PROXY` / `HTTP_PROXY` 环境变量，并使用系统根证书（适合企业代理或自签名 CA 场景）。下载总超时更宽容，按文件大小缩放且每个源至少有 180 s（8 MB 模型至少 180 s）。底层 ureq 2 不解析 `NO_PROXY`，因此不支持 `NO_PROXY`。如果官方模型桶慢或不可达，请配置代理，或改用 `importModel` / `createTask({ modelBytes })` 随应用分发模型（完全离线）。
 
 | 模型 | 文件 | 大小 |
 |---|---|---|
@@ -364,7 +363,7 @@ for await (const { result, frameIndex, timestampMs, processingMs } of streamFram
 | `MP_PERMISSION_DENIED` | 被 Tauri capability / 权限拒绝。 |
 | `MP_MODEL_MISSING` | 本地没有模型，且没有请求下载。 |
 | `MP_DOWNLOAD_NOT_ALLOWED` | 本地没有模型，且缺少 `mediapipe:allow-download` 权限。 |
-| `MP_MODEL_DOWNLOAD_FAILED` | 所有下载源都失败，包括内容未通过 SHA256 校验。 |
+| `MP_MODEL_DOWNLOAD_FAILED` | 下载失败，或下载内容未通过 SHA256 校验。 |
 | `MP_MODEL_CORRUPT` | 本地已缓存文件大小/SHA256 校验失败，或 `importModel` 源文件与清单不匹配；允许下载时 `ensureModel` 会自愈重下。 |
 | `MP_UNKNOWN_MODEL` | 不是五个模型名之一。 |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | 任务 id 不存在 / 任务已关闭。 |

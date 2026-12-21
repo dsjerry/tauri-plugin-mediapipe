@@ -218,7 +218,7 @@ one.
 |---|---|
 | `npm ci` (example app + `guest-js`) | yes — the npm registry |
 | `cargo build` | yes — crates.io (unless the crates are already vendored/cached) |
-| model download (`ensureModel`) | yes — this repo's GitHub Releases, then the official MediaPipe bucket |
+| model download (`ensureModel`) | yes — the official MediaPipe model bucket (or a pre-populated cache / `importModel`) |
 | the inference itself | **no** — everything runs in the WebView |
 
 The model files are the only runtime network dependency:

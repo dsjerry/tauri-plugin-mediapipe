@@ -3,7 +3,8 @@
 //
 //   node scripts/verify-models.mjs <dir>
 //
-// Used by the `github-release` job before attaching the five model assets.
+// Optional utility: verifies a local directory of model files (for example a
+// pre-populated cache or an offline bundle) against src/models.rs.
 // Exits 0 when every manifest model exists with the exact size and SHA256.
 
 import { verifyModelsDir } from "./check-docs.mjs";

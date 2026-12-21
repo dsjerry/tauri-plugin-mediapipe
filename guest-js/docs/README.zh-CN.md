@@ -239,7 +239,7 @@ for await (const { result, frameIndex, timestampMs, processingMs } of streamFram
 
 ## 模型与离线
 
-模型文件不打进包里（每个 0.2–8 MB）。`ensureModel()` 的解析顺序：应用数据目录里的**本地副本** → **本仓库 GitHub Releases**（仅在授予 `allow-download` 时）→ **MediaPipe 官方模型桶**。下载字节在落盘前做 SHA256 校验；某个源不匹配就跳过，所有源都失败时以 `MP_MODEL_DOWNLOAD_FAILED` 拒绝。本地已缓存文件校验失败才是 `MP_MODEL_CORRUPT`（允许下载时 `ensureModel` 会删掉并重新下载）。Rust 侧下载支持 `HTTPS_PROXY` / `HTTP_PROXY` 与系统根证书（企业代理 / 自签名 CA 场景），下载总超时按文件大小缩放且每个源至少 180 s（8 MB 模型至少 180 s）；底层 ureq 2 不解析 `NO_PROXY`。完整模型表（含 SHA256 与 URL）见[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md#模型与离线)。
+模型文件不打进包里（每个 0.2–8 MB），也不在 GitHub Releases 上镜像。`ensureModel()` 的解析顺序：应用数据目录里的**本地副本** → **MediaPipe 官方模型桶**（仅在授予 `allow-download` 时）。下载字节在落盘前做 SHA256 校验；校验不匹配或下载失败以 `MP_MODEL_DOWNLOAD_FAILED` 拒绝。本地已缓存文件校验失败才是 `MP_MODEL_CORRUPT`（允许下载时 `ensureModel` 会删掉并重新下载）。Rust 侧下载支持 `HTTPS_PROXY` / `HTTP_PROXY` 与系统根证书（企业代理 / 自签名 CA 场景），下载总超时按文件大小缩放且至少 180 s（8 MB 模型至少 180 s）；底层 ureq 2 不解析 `NO_PROXY`。如果官方桶不可达，请配置代理，或改用 `importModel` / `createTask({ modelBytes })` 随应用分发模型。完整模型表（含 SHA256 与 URL）见[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md#模型与离线)。
 
 ```ts
 import { init, importModel, ensureModel, createTask, listModels, removeModel } from "tauri-plugin-mediapipe";
@@ -268,7 +268,7 @@ await removeModel("gesture_recognizer");         // 只动磁盘
 | `MP_PERMISSION_DENIED` | 被 Tauri capability / 权限拒绝 |
 | `MP_MODEL_MISSING` | 模型未缓存且未请求下载 |
 | `MP_DOWNLOAD_NOT_ALLOWED` | 模型未缓存且缺少 `allow-download` 权限 |
-| `MP_MODEL_DOWNLOAD_FAILED` | 所有来源都失败，包括下载内容未通过 SHA256 校验 |
+| `MP_MODEL_DOWNLOAD_FAILED` | 下载失败，或下载内容未通过 SHA256 校验 |
 | `MP_MODEL_CORRUPT` | 本地已缓存文件或 `importModel` 源文件大小/SHA256 校验失败 |
 | `MP_UNKNOWN_MODEL` | 不是五个模型名之一 |
 | `MP_TASK_NOT_FOUND` / `MP_TASK_CLOSED` | id 不存在 / 任务已关闭 |

@@ -116,7 +116,7 @@ export async function init(opts: InitOptions = {}): Promise<InitInfo> {
 /**
  * Makes sure a model is available locally. Local copy wins; a corrupt cache is
  * removed and re-downloaded when downloads are allowed. Otherwise it downloads
- * (this repo's Releases first, official bucket second).
+ * (from the official MediaPipe model bucket).
  */
 export async function ensureModel(name: ModelName, opts: EnsureModelOptions = {}): Promise<ModelStatus> {
   assertReady();

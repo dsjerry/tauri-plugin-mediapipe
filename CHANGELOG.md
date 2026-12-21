@@ -23,12 +23,24 @@ for upgrading from the old `alpha` line.
 
 ## [Unreleased]
 
+### Changed
+
+- Model files are no longer mirrored on GitHub Releases (the rolling `models`
+  release and the model attachments on older releases were removed).
+  `ensureModel()` now downloads directly from the official MediaPipe model
+  bucket with the same pinned SHA256 verification. In restricted networks set
+  `HTTPS_PROXY` / `HTTP_PROXY` (system root certificates are supported), or ship
+  the model files with your app via `importModel` / `createTask({ modelBytes })`.
+  The `github-release` workflow job now only publishes generated release notes
+  with the pinned model checksums.
+
 ## [1.0.0-rc.2] — 2026-12-21
 
 **This is a release candidate.** It is published to crates.io and to npm
 (npm dist-tag `next`); `latest` still points at `0.1.0-alpha.3`. The GitHub
 Release is created automatically by the `release.yml` workflow with the five
-model assets attached (see `docs/releasing.md`). The release closes the gap
+model assets attached at the time (assets were later removed; see
+[Unreleased]). The release closes the gap
 between `1.0.0-rc.1` and `main`.
 
 ### Added (since rc.1)
