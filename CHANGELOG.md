@@ -4,7 +4,7 @@ All notable changes to `tauri-plugin-mediapipe` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
-with npm-style pre-release tags (`1.0.0-rc.1`).
+with npm-style pre-release tags (`1.0.0-rc.2`).
 
 `tauri-plugin-mediapipe` is published as **two halves that always carry the same
 version string**:
@@ -16,12 +16,56 @@ version string**:
 
 `cargo test` runs `tests/version_sync.rs`, which fails if the two versions ever
 drift apart. See [`docs/releasing.md`](./docs/releasing.md) for the release
-checklist and [`docs/api-stability.md`](./docs/api-stability.md) for the frozen
-public surface.
+checklist, [`docs/api-stability.md`](./docs/api-stability.md) for the frozen
+public surface, and
+[`docs/migration-0.1.0-alpha.3-to-1.0.md`](./docs/migration-0.1.0-alpha.3-to-1.0.md)
+for upgrading from the old `alpha` line.
 
 ## [Unreleased]
 
-### Added
+## [1.0.0-rc.2] — 2026-12-21
+
+**This is a release candidate.** It is published to crates.io and to npm
+(npm dist-tag `next`); `latest` still points at `0.1.0-alpha.3`. The GitHub
+Release is created automatically by the `release.yml` workflow with the five
+model assets attached (see `docs/releasing.md`). The release closes the gap
+between `1.0.0-rc.1` and `main`.
+
+### Added (since rc.1)
+
+- **Upgrade guide**: `docs/migration-0.1.0-alpha.3-to-1.0.md` covers
+  installation and dist-tags, permission changes, error-code/behaviour changes,
+  the five-task API, model cache layout, offline recipes and a pre-1.0
+  checklist.
+- **Consistency and drift checks**: `scripts/check-release-consistency.mjs`
+  (all version locations + READMEs/API stability/releasing/CHANGELOG),
+  `scripts/check-docs.mjs` (model manifest tables, export/type/error-code/
+  command/permission counts against the source), and
+  `scripts/check-package-contents.mjs` (crate file list and npm tarball
+  contents, reused by CI and the release `verify` job).
+- **Release automation**: `release.yml` runs `verify` → `publish-crate` →
+  `publish-npm` serially, verifies the tag commit is an ancestor of
+  `origin/main`, rejects non-tag non-dry-run dispatches, verifies the
+  `THIRD_PARTY_NOTICES.md` tarball entry, and adds a `github-release` job that
+  downloads the five model assets from the rolling `models` release, checks
+  their SHA256 against `src/models.rs`, builds release notes from this
+  changelog and attaches the five files.
+- **MSRV gate and metadata**: real MSRV is Rust **1.92** (required by the
+  locked `tauri` 2.13.x), enforced by a new MSRV CI job; `Cargo.toml` and
+  `guest-js/package.json` descriptions/keywords cover all five tasks and
+  vision; `documentation = "https://docs.rs/tauri-plugin-mediapipe"` added.
+- **CI hardening**: `ci.yml` runs the consistency/docs scripts and shared
+  package-content assertions; `e2e.yml` marks the Linux probe as an
+  experimental, non-blocking job (headless WebKitGTK has no WebGL) while
+  Windows remains the required gate; `ci-macos.yml` runs weekly on a schedule.
+- **Third-party notices**: full Apache License 2.0 text + MediaPipe Tasks
+  Vision attribution in `guest-js/THIRD_PARTY_NOTICES.md`, plus a root
+  `THIRD_PARTY_NOTICES.md` mirrored for the crate.
+- **Models and publishing**: all five manifest models are served from the
+  rolling `models` release and attached to GitHub Releases; npm tarball ships
+  `THIRD_PARTY_NOTICES.md`.
+
+### Added (API)
 
 - New task kinds and models: `pose_landmarker` (`pose_landmarker_lite.task`),
   `face_detector` (`blaze_face_short_range.tflite`) and `face_landmarker`
@@ -49,6 +93,25 @@ public surface.
 
 ### Fixed
 
+- Rust (Phase 0): downloads now honour `HTTPS_PROXY` / `HTTP_PROXY` and the
+  system root certificate store (`ureq` features `proxy-from-env` +
+  `native-certs`); per-source overall deadlines were relaxed to a 180 s floor
+  scaled by file size with a 128 KiB/s assumption (covering 8 MB models on slow
+  links), connect/read timeouts are explicit (15 s / 30 s), and Windows timeout
+  tests are normalized so `fetch_enforces_overall_deadline` is platform
+  independent.
+- JS (Phase 0): stream ticks and `updateTask` are serialized per task so
+  `setOptions` never interleaves with WASM inference; frames skip cleanly
+  during the update and resume afterwards (covered by the probe's
+  `stream_controls` live-update check and new unit tests).
+- CI / E2E: the Linux acceptance probe is now an experimental non-blocking job
+  (`continue-on-error`, headless WebKitGTK has no WebGL context) while Windows
+  remains the required gate; the macOS workflow runs weekly on a schedule plus
+  `workflow_dispatch`; docs and the probe document the split explicitly.
+- Packaging / release: MSRV corrected from 1.77 to 1.92 (the locked `tauri`
+  2.13.x requires it); release workflow jobs have timeouts, tag ancestry and
+  dry-run guards, serialized crate→npm publishing, shared content assertions
+  and an automatic GitHub Release with the five verified model assets.
 - Rust: download responses are size-capped (OOM guard) with an overall deadline
   and limited 5xx/transient retries; `read_verified` no longer caches a stamp
   observed after a racing replacement; `remove_model` shares the per-model
@@ -267,7 +330,8 @@ in this repository.
   hand, 17–20 ms per static frame, ~65 fps on a video stream. Windows and
   Linux were not tested at this point either.
 
-[Unreleased]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v1.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v1.0.0-rc.2...HEAD
+[1.0.0-rc.2]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v0.1.0-alpha.3...v1.0.0-rc.1
 [0.1.0-alpha.4]: https://github.com/dsjerry/tauri-plugin-mediapipe/commit/36bc25c
 [0.1.0-alpha.3]: https://github.com/dsjerry/tauri-plugin-mediapipe/compare/v0.1.0-alpha.2...v0.1.0-alpha.3

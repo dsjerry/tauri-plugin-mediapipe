@@ -1,4 +1,4 @@
-name: CI (macOS, manual)
+name: CI (macOS, weekly + manual)
 
 permissions: read-all
 
@@ -6,8 +6,11 @@ permissions: read-all
 # cannot get one is cancelled after ~15 minutes with "The job was not acquired
 # by Runner of type hosted even after multiple attempts". The automatic CI
 # therefore gates on Linux + Windows, and this workflow runs the macOS checks
-# on demand (Actions → CI (macOS, manual) → Run workflow).
+# on a weekly schedule (Mondays 04:00 UTC) and on demand
+# (Actions → CI (macOS, weekly + manual) → Run workflow).
 on:
+  schedule:
+    - cron: "0 4 * * 1"
   workflow_dispatch:
     inputs:
       example:

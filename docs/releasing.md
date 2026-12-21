@@ -11,8 +11,9 @@ same version string**.
   ever drift apart.
 
 The public API that is being frozen is documented in
-[`api-stability.md`](./api-stability.md). The release history is in
-[`../CHANGELOG.md`](../CHANGELOG.md).
+[`api-stability.md`](./api-stability.md). The upgrade guide from the last
+`alpha` is [`migration-0.1.0-alpha.3-to-1.0.md`](./migration-0.1.0-alpha.3-to-1.0.md).
+The release history is in [`../CHANGELOG.md`](../CHANGELOG.md).
 
 ---
 
@@ -34,9 +35,9 @@ The public API that is being frozen is documented in
 
    ```sh
    # crate
-   #   edit Cargo.toml: [package] version = "1.0.0-rc.1"
+   #   edit Cargo.toml: [package] version = "1.0.0-rc.2"
    # npm
-   cd guest-js && npm version 1.0.0-rc.1 --no-git-tag-version && cd ..
+   cd guest-js && npm version 1.0.0-rc.2 --no-git-tag-version && cd ..
    ```
 
    `npm version` also updates `guest-js/package-lock.json`; the lock file
@@ -51,20 +52,30 @@ The public API that is being frozen is documented in
    ```
 
    * `guest-js/package-lock.json` — the published npm package's own lock file;
-     its root `version` must be the release version.
-   * `examples/hand-demo/package-lock.json` — the example app depends on the
-     plugin through `file:../../guest-js`, so it carries the plugin version too
-     and must be refreshed with the same release version.
+     its root `version`, `packages[""].version` (and `packages["../../guest-js"].version`
+     if present) must be the release version.
+   * `examples/hand-demo/package-lock.json` — the **root** entry is the
+     example app itself (`name: "hand-demo"`, `version: "0.1.0"`) and must
+     **not** be bumped. The plugin entry is
+     `packages["../../guest-js"].version` (the app depends on the plugin
+     through `file:../../guest-js`); that entry must be the release version.
+   * `examples/hand-demo/src-tauri/Cargo.lock` — the `[[package]] name =
+     "tauri-plugin-mediapipe"` entry must also carry the release version
+     (the example's `Cargo.toml` depends on the crate by path).
 
    A lock file that still names an older version makes `npm ci` and the
-   published tarball disagree with `package.json`; `node
-   guest-js/scripts/check-version.mjs` prints a warning when it detects that.
+   published tarball disagree with `package.json`. `node
+   guest-js/scripts/check-version.mjs` reports a warning for a stale
+   `guest-js/package-lock.json`; `node scripts/check-release-consistency.mjs`
+   fails on any mismatch across all of these locations and the docs.
 
 2. **Check the versions agree** — no network access needed:
 
    ```sh
    cargo test --test version_sync        # Rust side
    node guest-js/scripts/check-version.mjs   # Node-only twin
+   node scripts/check-release-consistency.mjs # all version locations + docs
+   node scripts/check-docs.mjs                # model table / API counts drift
    ```
 
 3. **Update `CHANGELOG.md`**: add the release section, move the released
@@ -76,8 +87,11 @@ The public API that is being frozen is documented in
    *experimental* / *internal* marker.
 
 5. **Update the version strings in the READMEs** (`README.md`,
-   `README.zh-CN.md` and the copies under `guest-js/`). They carry the status
-   line with the current version; keep them in sync with the release.
+   `README.zh-CN.md`, the copies under `guest-js/`, and
+   `examples/hand-demo/README.md` where it shows the install command). They
+   carry the status line with the current version; keep them in sync with the
+   release. `docs/api-stability.md` also names the current version in its
+   opening sentence, and `CHANGELOG.md` needs a `## [<version>]` section.
 
 6. **Regenerate the permission schemas.** `build.rs` runs
    `tauri_plugin::Builder::new(COMMANDS).build()`, which regenerates the
@@ -108,9 +122,14 @@ The public API that is being frozen is documented in
    | `face_detector` | `blaze_face_short_range.tflite` | 229,746 B (≈ 224 KiB) | `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f` |
    | `face_landmarker` | `face_landmarker.task` | 3,758,596 B (≈ 3.6 MiB) | `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff` |
 
-   The same pinned SHA256 values are attached to the GitHub Release (step 6)
-   — a user must be able to verify a downloaded `.task` file against the value
-   in the manifest, the README table and the release notes.
+   The same pinned SHA256 values are attached to the GitHub Release
+   (automatically, see §4 step 5) — a user must be able to verify a downloaded
+   `.task` file against the value in the manifest, the README table and the
+   release notes. `node scripts/check-docs.mjs` checks the READMEs,
+   `docs/releasing.md` and `docs/e2e-probe.md` against `src/models.rs`.
+
+8. **Keep the migration guide current** (`docs/migration-0.1.0-alpha.3-to-1.0.md`)
+   when permissions, error codes or API semantics change.
 
 ---
 
@@ -122,24 +141,37 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test                      # includes tests/version_sync.rs
 
-# crate packaging checks
-cargo package --list --allow-dirty   # must contain src/** + permissions/**; must not contain examples/ spike/ guest-js/ .github/ tests/
+# consistency / docs drift
+node guest-js/scripts/check-version.mjs
+node scripts/check-release-consistency.mjs
+node scripts/check-docs.mjs
+
+# crate packaging checks (same assertions as CI / release verify)
+cargo package --list --allow-dirty | tee /tmp/crate-files.txt
+node scripts/check-package-contents.mjs crate /tmp/crate-files.txt
+# must contain src/** + build.rs + permissions/**; must not contain examples/ spike/ guest-js/ .github/ tests/ permissions/schemas/
 
 # npm package (from guest-js/)
 npm ci
 npm test                        # build + node --test
-npm pack --dry-run              # check the tarball contents (dist/wasm/**, README.md, docs/README.zh-CN.md, THIRD_PARTY_NOTICES.md, LICENSE)
+npm pack --dry-run --json --ignore-scripts > /tmp/mediapipe-pack.json
+node ../scripts/check-package-contents.mjs npm /tmp/mediapipe-pack.json
+# checks dist/wasm/**, README.md, docs/README.zh-CN.md, THIRD_PARTY_NOTICES.md, LICENSE, package.json
 
 # the example app
 cd examples/hand-demo && npm ci && npx tsc --noEmit && npx vite build
 ```
 
 Everything must pass on the merge commit that will be tagged. CI already runs
-`cargo fmt --check`, `cargo clippy` and `cargo test` on Linux and Windows, and
-the guest-js build + test on Linux; the macOS job is manual
-(`.github/workflows/ci-macos.yml`) because macOS runner capacity is
-constrained for this repository. **Do not describe a platform as verified
-unless the corresponding CI run actually passed.**
+`cargo fmt --check`, `cargo clippy` and `cargo test` on Linux and Windows, an
+MSRV job (`rust-version = "1.92"`, from `Cargo.toml`), the consistency/docs
+drift scripts and the guest-js build + test on Linux. The macOS job runs
+weekly and on demand (`.github/workflows/ci-macos.yml`) because macOS runner
+capacity is constrained for this repository. The E2E probe:
+**Windows (`windows-latest`) is the required gate**; Linux is an experimental
+`continue-on-error` job because headless WebKitGTK has no WebGL context (see
+`docs/e2e-probe.md`). **Do not describe a platform as verified unless the
+corresponding CI run actually passed.**
 
 ---
 
@@ -182,6 +214,17 @@ Rules that bite:
 * Both publish jobs check whether the version already exists on the registry
   and skip it, so re-running a tag cannot fail on *"version already
   published"*.
+* The jobs run **serially**: `verify` → `publish-crate` → `publish-npm` →
+  `github-release`. `publish-npm` declares `needs: [verify, publish-crate]`, so
+  npm is only published after the crate is on crates.io.
+* `verify` refuses a non-tag `workflow_dispatch` unless `dry_run=true`, and a
+  tag whose commit is not an ancestor of `origin/main` (it runs `git fetch
+  origin main` and `git merge-base --is-ancestor HEAD origin/main`).
+* `github-release` creates (or updates) the GitHub Release from the changelog
+  section, downloads the five model assets from the rolling `models` release,
+  verifies their SHA256 against `src/models.rs`, attaches them and uploads the
+  release notes with the model SHA256 table. It only runs for tag refs, so a
+  `workflow_dispatch` dry run never touches Releases.
 * `npm publish` is **asynchronous**: the CLI prints *"Your package is being
   processed and may take a few minutes to become available"* and exits 0
   before the version shows up in the registry. Check it with
@@ -201,49 +244,62 @@ registries in a state where an installed app silently breaks.
 
 1. **Merge the release preparation into `main`** (version bump, changelog,
    docs, regenerated schemas and model table).
-2. **Tag the release commit**: `v<version>` (e.g. `v1.0.0-rc.1`), and push the
+2. **Tag the release commit**: `v<version>` (e.g. `v1.0.0-rc.2`), and push the
    tag. The tag is the immutable reference both registries publish from, and
    it is what triggers `.github/workflows/release.yml`.
+   **A tag that has been pushed is never moved or deleted.** If a release is
+   broken, leave the tag in place and ship the next version (`rc.N+1`); see §6.
 3. **Let the workflow publish.** The `verify` job refuses to continue if the
-   tag does not match the version, if the two halves disagree, or if any
-   check fails; only then do `publish-crate` and `publish-npm` run.
+   tag does not match the version, if the tag commit is not an ancestor of
+   `origin/main`, if the two halves disagree, or if any check fails; only then
+   do `publish-crate`, `publish-npm` and `github-release` run (serially, in
+   that order).
 
    ```sh
-   git tag v1.0.0-rc.1
-   git push origin v1.0.0-rc.1
+   git tag v1.0.0-rc.2
+   git push origin v1.0.0-rc.2
    gh run watch          # watch the release run
    ```
 
    The crate is published first and the npm package second, because crates.io
    versions are immutable (a bad release can only be yanked) while npm can
    still be retracted. The npm dist-tag is chosen by the workflow: a
-   pre-release version (`1.0.0-rc.1`) goes to `next`, a final version to
+   pre-release version (`1.0.0-rc.2`) goes to `next`, a final version to
    `latest` — so a plain `npm install tauri-plugin-mediapipe` never hands out
    an RC.
 4. **Move the `latest` dist-tag** when the final 1.0.0 ships (for a version
-   without a pre-release suffix the workflow already does this):
+   without a pre-release suffix the workflow already does this). Deprecate the
+   old alpha line at the same time (or earlier once `@next` carries rc.2; it
+   does not affect `@next`/`@latest` resolution, it only tells `@alpha` users):
 
    ```sh
    npm dist-tag add tauri-plugin-mediapipe@1.0.0 latest
+   npm deprecate tauri-plugin-mediapipe@0.1.0-alpha.3 "0.1.0-alpha.3 is the old alpha line and lacks model management APIs; use tauri-plugin-mediapipe@latest (1.0+) or @next for release candidates"
    ```
 
-5. **Create the GitHub Release** for the tag, attach the model assets and
-   their pinned SHA256 values (§7). This step is still manual:
-
-   ```sh
-   gh release create v1.0.0-rc.1 --title "1.0.0-rc.1" \
-     --notes-file release-notes.md --prerelease \
-     hand_landmarker.task gesture_recognizer.task \
-     pose_landmarker_lite.task blaze_face_short_range.tflite face_landmarker.task
-   ```
-
-   The model files come from the rolling `models` release (which carries all
-   five manifest files); check their SHA256 against the pinned values before
-   uploading them.
+   **Manual checklist for the 1.0.0 release:**
+   - [ ] `npm dist-tag add tauri-plugin-mediapipe@1.0.0 latest` (workflow sets
+         `latest` automatically for a non-prerelease version; keep as a check)
+   - [ ] `npm deprecate tauri-plugin-mediapipe@0.1.0-alpha.3 "…"` (above) —
+         can also be done right after rc.2 is verified on `@next`
+   - [ ] Verify the GitHub Release exists, is marked pre-release for `rc.N`,
+         and has all **five** model assets attached (§7)
+   - [ ] Verify `npm view tauri-plugin-mediapipe@1.0.0 dist-tags` and
+         `cargo search tauri-plugin-mediapipe` after registry propagation
+5. **The GitHub Release is created automatically by the workflow** for tag
+   refs (`github-release` job, §7): it extracts the `CHANGELOG.md` section for
+   this version, downloads the five model files from the rolling `models`
+   release, verifies their SHA256 against `src/models.rs`, creates the release
+   (`--prerelease` when the version contains `-`) or edits its notes if it
+   already exists, and uploads the five files with `--clobber`. **Still verify
+   the result** after the run: release notes present, five assets attached,
+   SHA256 values match `src/models.rs`. The rolling `models` release must
+   already carry all five manifest files (`models` tag); if an asset is
+   missing the job fails before creating the release.
 6. **Announce**: the changelog section, the release page, and the README
    status line.
 
-Summary: **tag -> CI (crates.io -> npm) -> GitHub Release -> announce.**
+Summary: **tag -> CI (crates.io -> npm -> GitHub Release with 5 model assets) -> announce.**
 
 ### Why `--no-verify`
 
@@ -287,19 +343,24 @@ version to the other registry first (§5).
 ## 5. Keeping the two versions identical
 
 * The single source of truth is the version string; it is written **twice**
-  (`Cargo.toml`, `guest-js/package.json`) plus once more in
-  `guest-js/package-lock.json` and once more in
-  `examples/hand-demo/package-lock.json` (the example app consumes the plugin
-  through `file:../../guest-js`). All four places must carry the same
-  version before anything is published; the two lock files are refreshed with
-  `npm install --package-lock-only` (§1, step 1).
+  (`Cargo.toml`, `guest-js/package.json`) plus in
+  `guest-js/package-lock.json` (`version` and `packages[""].version`),
+  `examples/hand-demo/package-lock.json` (`packages["../../guest-js"].version`
+  — **not** the `hand-demo@0.1.0` root) and
+  `examples/hand-demo/src-tauri/Cargo.lock` (the
+  `tauri-plugin-mediapipe` package entry). All of these must carry the same
+  version before anything is published; the lock files are refreshed with
+  `npm install --package-lock-only` (§1, step 1) and the example Rust lock
+  updates when the example builds/checks.
 * `tests/version_sync.rs` asserts, offline, that
   `Cargo.toml [package] version` == `guest-js/package.json version` ==
   the compiled `CARGO_PKG_VERSION`, and that both packages keep the name
   `tauri-plugin-mediapipe`. It runs in the existing `cargo test` CI step, so
   a mismatch fails CI before it can reach a registry.
 * `guest-js/scripts/check-version.mjs` is the same check for contributors who
-  cannot run `cargo`.
+  cannot run `cargo`; `scripts/check-release-consistency.mjs` additionally
+  checks both lock files, the example `Cargo.lock`, all READMEs,
+  `docs/api-stability.md`, `docs/releasing.md` and `CHANGELOG.md`.
 * Never publish one half with a version the other half does not have. If a
   publish fails halfway, publish the *same* version to the other registry
   before bumping anything.
@@ -308,17 +369,19 @@ version to the other registry first (§5).
 
 ## 6. Rollback for a broken release
 
-Assume `1.0.0-rc.1` is broken after it shipped.
+Assume `1.0.0-rc.2` is broken after it shipped. **Never move or delete the
+`v1.0.0-rc.2` tag** — it is the audit trail and the source of the crates.io /
+npm provenance. Ship `1.0.0-rc.3` instead.
 
 **crates.io** — versions are immutable, so the release cannot be deleted:
 
 ```sh
-cargo yank --vers 1.0.0-rc.1 tauri-plugin-mediapipe
+cargo yank --vers 1.0.0-rc.2 tauri-plugin-mediapipe
 ```
 
 A yanked version stays installable but `cargo` prints a warning and
 `cargo update` refuses to select it. Existing `Cargo.lock` files keep working.
-Yank, then publish the fix as `1.0.0-rc.2` (both registries must move
+Yank, then publish the fix as `1.0.0-rc.3` (both registries must move
 together — see §5).
 
 **npm** — npm allows an unpublish within 72 hours of the first publish of a
@@ -327,9 +390,9 @@ deprecate:
 
 ```sh
 cd guest-js
-npm deprecate tauri-plugin-mediapipe@1.0.0-rc.1 "broken release, use 1.0.0-rc.2"
+npm deprecate tauri-plugin-mediapipe@1.0.0-rc.2 "broken release, use 1.0.0-rc.3"
 # only within 72 h and only if nothing depends on it:
-npm unpublish tauri-plugin-mediapipe@1.0.0-rc.1
+npm unpublish tauri-plugin-mediapipe@1.0.0-rc.2
 ```
 
 To keep the RC out of the default install path, remove or move the dist-tag:
@@ -348,15 +411,17 @@ app that already has a verified `.task` file keeps working even if the
 download source is broken. Only apps that still need to download are
 affected, and they keep the pinned SHA256 they had before.
 
-**Order for the fix release**: repeat §4 with the next version — bump both
-halves, update the changelog, tag, crates.io, npm, GitHub Release.
+**Order for the fix release**: repeat §4 with the next version (`1.0.0-rc.3`) —
+bump both halves, update the changelog, tag, crates.io, npm, GitHub Release.
 
 ---
 
 ## 7. GitHub Release contents
 
-For the tag `v<version>`, create a **pre-release** (a release candidate is not
-a stable release) with:
+For the tag `v<version>`, the `github-release` job in `release.yml` creates a
+**pre-release** (a release candidate is not a stable release; `--prerelease` is
+added when the version contains `-`) and attaches the five model assets,
+verifying each SHA256 against `src/models.rs` first. The release contains:
 
 * The release notes: the `CHANGELOG.md` section for this version.
 * The five model assets, attached to the release:

@@ -7,9 +7,9 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **Status: release candidate `1.0.0-rc.1`.** Published on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and npm under the **`next`** dist-tag (`latest` is still `0.1.0-alpha.3`, which lacks the model-management API). Verified on macOS and Windows CI; Linux is not verified yet (headless WebKitGTK has no WebGL context) — see [Platform support](#platform-support).
+> **Status: release candidate `1.0.0-rc.2`.** Published on [crates.io](https://crates.io/crates/tauri-plugin-mediapipe) and npm under the **`next`** dist-tag (`latest` is still `0.1.0-alpha.3`, which lacks the model-management API). Verified on macOS and Windows CI; Linux is not verified yet — the Linux E2E probe is an experimental, non-blocking CI job because headless WebKitGTK has no WebGL context — see [Platform support](#platform-support).
 >
-> Docs: [CHANGELOG](./CHANGELOG.md) · [API stability](./docs/api-stability.md) · [Releasing](./docs/releasing.md) · [e2e probe](./docs/e2e-probe.md) · [ADR-0001](./docs/adr-0001-engine-path.md)
+> Docs: [CHANGELOG](./CHANGELOG.md) · [API stability](./docs/api-stability.md) · [Releasing](./docs/releasing.md) · [Migration 0.1.0-alpha.3 → 1.0](./docs/migration-0.1.0-alpha.3-to-1.0.md) · [e2e probe](./docs/e2e-probe.md) · [ADR-0001](./docs/adr-0001-engine-path.md)
 
 **Contents:** [Why](#why) · [Scope](#scope) · [Quick start](#quick-start) · [Tasks & options](#tasks--options) · [Models & offline](#models--offline) · [Streams & live updates](#streams--live-updates) · [Errors](#errors) · [Platform support](#platform-support) · [Permissions, privacy & CSP](#permissions-privacy--csp) · [Camera](#camera) · [Development](#development) · [License](#license)
 
@@ -31,7 +31,7 @@ This plugin packages that glue so the app side stays a few lines of TypeScript.
 | `hand_landmarker`, `gesture_recognizer`, `pose_landmarker`, `face_detector`, `face_landmarker` | Training or custom model conversion (compatible bytes can still be loaded with `createTask({ modelBytes })`) |
 | Static image and video-stream modes | Pose segmentation masks (not exposed) |
 | Model download + SHA256 verification + local-first cache; inspect/remove/import cached models | AI Edge LLM inference; a non-Tauri web build (use official `@mediapipe/tasks-vision`) |
-| macOS / Windows / Linux | Camera capture — see [Camera](#camera) |
+| macOS / Windows (Linux experimental, not yet verified) | Camera capture — see [Camera](#camera) |
 
 ## Quick start
 
@@ -40,11 +40,11 @@ This plugin packages that glue so the app side stays a few lines of TypeScript.
 Install both halves at the same version — the Rust crate and the npm package:
 
 ```bash
-cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1
+cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2
 npm install tauri-plugin-mediapipe@next
 ```
 
-`npm install tauri-plugin-mediapipe@alpha` resolves to `0.1.0-alpha.3`, which lacks `listModels`, `removeModel`, `downloadModel` and the self-healing `ensureModel`. Use `@next` for the API documented here.
+`npm install tauri-plugin-mediapipe@alpha` resolves to `0.1.0-alpha.3`, which lacks `listModels`, `removeModel`, `downloadModel` and the self-healing `ensureModel`. Use `@next` for the API documented here. Upgrading from `0.1.0-alpha.3`? See the [migration guide](./docs/migration-0.1.0-alpha.3-to-1.0.md).
 
 - **Rust crate** owns the plugin entry, capability permissions, and downloading / SHA256-verifying / caching models in the app data dir.
 - **npm package** owns the TypeScript API, task lifecycle and the `@mediapipe/tasks-vision` engine that runs inside the WebView.
@@ -256,6 +256,8 @@ Downloaded bytes are verified against the pinned SHA256 before anything is writt
 
 Verification results are cached **per process**: an unchanged file (size, modification time, inode/change time) is hashed at most once per run, so repeated `ensureModel` / `createTask` calls do not re-hash 8 MB. The cache is not persisted, so a cold start re-verifies each cached model once (~4 ms per 8 MB model).
 
+On the Rust side, model downloads honour the standard `HTTPS_PROXY` / `HTTP_PROXY` environment variables and trust the system root certificate store (useful behind a corporate proxy or a self-signed CA). The overall download deadline is generous and scales with the file size, with a 180 s minimum per source (so an 8 MB model gets at least 180 s). `NO_PROXY` is not parsed by the underlying ureq 2 client and is not supported.
+
 | Model | File | Size |
 |---|---|---|
 | `hand_landmarker` | `hand_landmarker.task` | 7,819,105 B (≈ 7.5 MiB) |
@@ -380,7 +382,7 @@ The full frozen list lives in [docs/api-stability.md §3](./docs/api-stability.m
 |---|---|---|
 | macOS | WKWebView | **Verified** — Apple Silicon, GPU delegate: ~11 ms median per 640×480 static frame, ~55 fps stream (example probe); the M0 spike (VIDEO mode, 640×480, GPU/WebGL) measured 9 ms median / ~111 fps. Conditions: [docs/e2e-probe.md](./docs/e2e-probe.md), [ADR-0001](./docs/adr-0001-engine-path.md). |
 | Windows | WebView2 (Chromium) | **Verified in CI** — acceptance probe passes on `windows-latest` (WebView2, CPU delegate, shared runner: ~74 ms per frame, ~14 fps). |
-| Linux | WebKitGTK | **Not yet verified.** The probe runs under Xvfb with the CPU delegate and currently fails: headless WebKitGTK has no WebGL context (`GLctx.activeTexture`), which MediaPipe still touches even on the CPU delegate. |
+| Linux | WebKitGTK | **Experimental / not yet verified.** The probe runs under Xvfb with the CPU delegate as a **non-blocking experimental CI job** and currently fails: headless WebKitGTK has no WebGL context (`GLctx.activeTexture`), which MediaPipe still touches even on the CPU delegate. Windows remains the required E2E gate. |
 
 The npm package ships both `vision_wasm_internal.*` and `vision_wasm_nosimd_internal.*`; `init()` probes WebAssembly SIMD and points MediaPipe at the matching build, so a WebView without SIMD still starts (GPU may fall back to CPU). Pass `{ wasmBasePath }` to serve the runtime from your own CDN.
 
@@ -432,7 +434,7 @@ On the JS side, turn each frame into an `ImageBitmap` and call `processFrame`, o
 
 | Requirement | Version / note |
 |---|---|
-| Rust | MSRV **1.77** (`rust-version` in `Cargo.toml`); stable toolchain recommended |
+| Rust | MSRV **1.92** (`rust-version` in `Cargo.toml`; required by the locked `tauri` 2.13.x); stable toolchain recommended |
 | Node.js | **>= 18** declared in `engines`; CI and the example are tested on **Node 22** (Node 24 for the npm publish job) |
 | Linux system libraries | `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev` (add `xvfb xauth dbus-x11` for the headless probe) |
 | Xcode command line tools | macOS only |
@@ -454,4 +456,4 @@ node examples/hand-demo/scripts/run-probe.mjs   # the same acceptance run as one
 
 ## License
 
-MIT © 2026 dsjerry. Depends on [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) (Apache-2.0); the WASM runtime bundled in the npm package is redistributed under Apache-2.0 — see [guest-js/THIRD_PARTY_NOTICES.md](./guest-js/THIRD_PARTY_NOTICES.md). The `.task` model files are distributed by Google under their own terms and are not bundled with this plugin.
+MIT © 2026 dsjerry. Depends on [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) (Apache-2.0); the WASM runtime bundled in the npm package is redistributed under Apache-2.0 — see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md). The `.task` model files are distributed by Google under their own terms and are not bundled with this plugin.

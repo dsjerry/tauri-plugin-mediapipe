@@ -1,14 +1,21 @@
 name: Release
 
 # Publishes the two halves of the plugin from a tag, using OIDC (no
-# long-lived registry tokens):
+# long-lived registry tokens), and creates the GitHub Release with the five
+# model assets attached:
 #
 #   crates.io  ← Trusted Publishing (GitHub Actions OIDC)
 #   npm        ← Trusted Publisher  (GitHub Actions OIDC) + provenance
+#   GitHub     ← github-release job (contents: write, tag refs only)
 #
 # The registry-side configuration on npmjs.com and crates.io must point at
 # THIS file's name ("release.yml"), the repository owner/name, and — if you
 # set one there — the same GitHub environment. See docs/releasing.md.
+#
+# Jobs run serially: verify → publish-crate → publish-npm → github-release.
+# A tag must match the version and point at a commit that is an ancestor of
+# origin/main. A manual workflow_dispatch is only allowed with dry_run=true
+# unless it is dispatched on a `v*` tag.
 #
 # Both halves must carry the same version; `verify` refuses to publish if
 # they do not, or if the tag does not match.
@@ -38,6 +45,7 @@ jobs:
   verify:
     name: Verify
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     outputs:
       version: ${{ steps.meta.outputs.version }}
       npm_tag: ${{ steps.meta.outputs.npm_tag }}
@@ -70,7 +78,7 @@ jobs:
         run: |
           version="$(node -p "require('./guest-js/package.json').version")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          # A pre-release (1.0.0-rc.1) must not land on the `latest`
+          # A pre-release (1.0.0-rc.2) must not land on the `latest`
           # dist-tag, otherwise `npm install tauri-plugin-mediapipe` would
           # hand the RC to every user.
           case "$version" in
@@ -80,7 +88,7 @@ jobs:
           echo "npm_tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version: $version  →  npm dist-tag: $tag"
 
-      - name: The tag must match the version
+      - name: The tag must match the version and be an ancestor of main
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           version="${{ steps.meta.outputs.version }}"
@@ -90,9 +98,24 @@ jobs:
             exit 1
           fi
           echo "tag $tag matches version $version"
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::tag $GITHUB_REF_NAME points at a commit that is not an ancestor of origin/main"
+            exit 1
+          fi
+          echo "tag commit is an ancestor of origin/main"
 
-      - name: Both halves must carry the same version
-        run: node guest-js/scripts/check-version.mjs
+      - name: Non-tag workflow_dispatch must be a dry run
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true }}
+        run: |
+          echo "::error::workflow_dispatch without a tag is only allowed with dry_run=true"
+          exit 1
+
+      - name: Consistency and docs drift checks
+        run: |
+          node guest-js/scripts/check-version.mjs
+          node scripts/check-release-consistency.mjs
+          node scripts/check-docs.mjs
 
       - name: Rust checks
         run: |
@@ -105,7 +128,19 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm test
-          npm pack --dry-run
+
+      - name: Verify npm tarball contents
+        working-directory: guest-js
+        run: |
+          # dist/ was built by `npm test`; --ignore-scripts keeps prepack out.
+          npm pack --dry-run --json --ignore-scripts > /tmp/mediapipe-pack.json
+          node ../scripts/check-package-contents.mjs npm /tmp/mediapipe-pack.json
+
+      - name: Verify crate package contents
+        shell: bash
+        run: |
+          cargo package --list --allow-dirty | tee /tmp/crate-files.txt
+          node scripts/check-package-contents.mjs crate /tmp/crate-files.txt
 
       - name: Crate packaging dry run
         run: |
@@ -132,6 +167,7 @@ jobs:
     # A manual dispatch with dry_run=true only runs the checks.
     if: ${{ inputs.dry_run != true }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # id-token: write is what turns this job into a Trusted Publishing
     # publisher. No CARGO_REGISTRY_TOKEN anywhere.
     permissions:
@@ -181,10 +217,12 @@ jobs:
 
   publish-npm:
     name: Publish to npm
-    needs: verify
+    # Serial publishing: the crate must be on crates.io before npm publishes.
+    needs: [verify, publish-crate]
     # A manual dispatch with dry_run=true only runs the checks.
     if: ${{ inputs.dry_run != true }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -226,3 +264,74 @@ jobs:
         # No NPM_TOKEN and no registry-url on purpose: npm picks the OIDC
         # token up from the workflow context and checks it against the
         # Trusted Publisher configured on npmjs.com for this package.
+
+  github-release:
+    name: GitHub Release
+    needs: [verify, publish-crate, publish-npm]
+    # Tag refs only: a workflow_dispatch dry run never creates a release.
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: guest-js/package-lock.json
+
+      - name: Download the five model assets from the rolling models release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/models
+          for file in \
+            hand_landmarker.task \
+            gesture_recognizer.task \
+            pose_landmarker_lite.task \
+            blaze_face_short_range.tflite \
+            face_landmarker.task; do
+            gh release download models --pattern "$file" --dir /tmp/models --clobber
+          done
+
+      - name: Verify the model sizes and SHA256 against src/models.rs
+        run: node scripts/verify-models.mjs /tmp/models
+
+      - name: Generate release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          node scripts/release-notes.mjs "$version" /tmp/release-notes.md
+          cat /tmp/release-notes.md
+
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag already exists; updating its notes"
+            gh release edit "$tag" --notes-file /tmp/release-notes.md
+          else
+            args=(--title "$tag" --notes-file /tmp/release-notes.md --verify-tag)
+            case "$version" in
+              *-*) args+=(--prerelease) ;;
+            esac
+            gh release create "$tag" "${args[@]}"
+          fi
+
+      - name: Upload the five model assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          gh release upload "$tag" \
+            /tmp/models/hand_landmarker.task \
+            /tmp/models/gesture_recognizer.task \
+            /tmp/models/pose_landmarker_lite.task \
+            /tmp/models/blaze_face_short_range.tflite \
+            /tmp/models/face_landmarker.task \
+            --clobber

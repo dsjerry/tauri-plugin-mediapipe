@@ -7,9 +7,9 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-> **当前状态：发布候选版 `1.0.0-rc.1`。** 已发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe)，npm 侧在 **`next`** dist-tag 下（`latest` 仍是 `0.1.0-alpha.3`，缺少模型管理 API）。已在 macOS 与 Windows CI 验证；Linux 尚未验证（无头 WebKitGTK 拿不到 WebGL 上下文）—— 详见[平台支持](#平台支持)。
+> **当前状态：发布候选版 `1.0.0-rc.2`。** 已发布到 [crates.io](https://crates.io/crates/tauri-plugin-mediapipe)，npm 侧在 **`next`** dist-tag 下（`latest` 仍是 `0.1.0-alpha.3`，缺少模型管理 API）。已在 macOS 与 Windows CI 验证；Linux 尚未验证 —— Linux E2E 探针在 CI 中是实验性、非阻断 job（无头 WebKitGTK 拿不到 WebGL 上下文）—— 详见[平台支持](#平台支持)。
 >
-> 文档：[CHANGELOG](./CHANGELOG.md) · [API 稳定性](./docs/api-stability.md) · [发布流程](./docs/releasing.md) · [e2e 探针](./docs/e2e-probe.md) · [ADR-0001](./docs/adr-0001-engine-path.md)
+> 文档：[CHANGELOG](./CHANGELOG.md) · [API 稳定性](./docs/api-stability.md) · [发布流程](./docs/releasing.md) · [迁移指南 0.1.0-alpha.3 → 1.0](./docs/migration-0.1.0-alpha.3-to-1.0.md) · [e2e 探针](./docs/e2e-probe.md) · [ADR-0001](./docs/adr-0001-engine-path.md)
 
 **目录：** [为什么做这个](#为什么做这个) · [范围](#范围) · [快速开始](#快速开始) · [任务与选项](#任务与选项) · [模型与离线](#模型与离线) · [流与运行时更新](#流与运行时更新) · [错误码](#错误码) · [平台支持](#平台支持) · [权限、隐私与 CSP](#权限隐私与-csp) · [摄像头](#摄像头) · [开发](#开发) · [许可证](#许可证)
 
@@ -31,7 +31,7 @@
 | `hand_landmarker`、`gesture_recognizer`、`pose_landmarker`、`face_detector`、`face_landmarker` | 训练、自定义模型转换（兼容的模型字节仍可用 `createTask({ modelBytes })` 加载） |
 | 静态图 + 视频流两种模式 | 姿态分割 mask（本次不暴露） |
 | 模型下载 + SHA256 校验 + 本地优先缓存；查看 / 删除 / 导入缓存模型 | AI Edge LLM 推理；非 Tauri 的 Web 版本（请直接用官方 `@mediapipe/tasks-vision`） |
-| macOS / Windows / Linux | 摄像头采集 —— 见[摄像头](#摄像头) |
+| macOS / Windows（Linux 为实验性，尚未验证） | 摄像头采集 —— 见[摄像头](#摄像头) |
 
 ## 快速开始
 
@@ -40,11 +40,11 @@
 Rust crate 与 npm 包必须装同一版本：
 
 ```bash
-cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1
+cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2
 npm install tauri-plugin-mediapipe@next
 ```
 
-`npm install tauri-plugin-mediapipe@alpha` 对应 `0.1.0-alpha.3`，缺少 `listModels`、`removeModel`、`downloadModel` 以及 `ensureModel` 的自愈行为。要使用本文档描述的 API，请安装 `@next`。
+`npm install tauri-plugin-mediapipe@alpha` 对应 `0.1.0-alpha.3`，缺少 `listModels`、`removeModel`、`downloadModel` 以及 `ensureModel` 的自愈行为。要使用本文档描述的 API，请安装 `@next`。从 `0.1.0-alpha.3` 升级请见[迁移指南](./docs/migration-0.1.0-alpha.3-to-1.0.md)。
 
 - **Rust crate** 负责插件入口、能力权限，以及把模型下载 / SHA256 校验 / 缓存到应用数据目录。
 - **npm 包** 负责 TypeScript API、任务生命周期，以及运行在 WebView 内的 `@mediapipe/tasks-vision` 引擎。
@@ -256,6 +256,8 @@ console.log(first?.transformationMatrix);     // 16 个数，来自 MediaPipe Ma
 
 校验结果按**进程内缓存**：状态未变的文件（大小、修改时间、inode / 变更时间）每次运行最多哈希一次，因此重复调用 `ensureModel` / `createTask` 不会反复哈希 8 MB。该缓存不落盘，冷启动时每个已缓存模型仍会校验一次（每个 8 MB 模型约 4 ms）。
 
+Rust 侧模型下载支持标准 `HTTPS_PROXY` / `HTTP_PROXY` 环境变量，并使用系统根证书（适合企业代理或自签名 CA 场景）。下载总超时更宽容，按文件大小缩放且每个源至少有 180 s（8 MB 模型至少 180 s）。底层 ureq 2 不解析 `NO_PROXY`，因此不支持 `NO_PROXY`。
+
 | 模型 | 文件 | 大小 |
 |---|---|---|
 | `hand_landmarker` | `hand_landmarker.task` | 7,819,105 B（≈ 7.5 MiB） |
@@ -380,7 +382,7 @@ for await (const { result, frameIndex, timestampMs, processingMs } of streamFram
 |---|---|---|
 | macOS | WKWebView | **已验证** —— Apple Silicon，GPU delegate：640×480 静态帧中位约 11 ms、视频流约 55 fps（示例探针）；M0 探针（VIDEO 模式、640×480、GPU/WebGL）测得中位 9 ms / 约 111 fps。测量条件见 [docs/e2e-probe.md](./docs/e2e-probe.md) 与 [ADR-0001](./docs/adr-0001-engine-path.md)。 |
 | Windows | WebView2（Chromium） | **CI 已验证** —— 验收探针在 `windows-latest` 上通过（WebView2，CPU delegate，共享 runner 约 74 ms/帧、约 14 fps）。 |
-| Linux | WebKitGTK | **尚未验证。** 探针在 Xvfb 下以 CPU delegate 运行，目前失败：无头 WebKitGTK 没有 WebGL 上下文（`GLctx.activeTexture`），而 MediaPipe 即使在 CPU delegate 下仍会碰到它。 |
+| Linux | WebKitGTK | **实验性 / 尚未验证。** 探针在 Xvfb 下以 CPU delegate 运行，并作为**非阻断的实验性 CI job** 运行，目前失败：无头 WebKitGTK 没有 WebGL 上下文（`GLctx.activeTexture`），而 MediaPipe 即使在 CPU delegate 下仍会碰到它。Windows 仍是必须的 E2E 门禁。 |
 
 npm 包同时包含 `vision_wasm_internal.*` 与 `vision_wasm_nosimd_internal.*`；`init()` 会探测 WebAssembly SIMD 并选用匹配的一版，不支持 SIMD 的 WebView 也能启动（GPU 可能回退 CPU）。把运行时放到自己的 CDN 可传 `{ wasmBasePath }`。
 
@@ -432,7 +434,7 @@ JS 侧把每一帧转成 `ImageBitmap` 调 `processFrame`，或者把帧画进 `
 
 | 需求 | 版本 / 说明 |
 |---|---|
-| Rust | MSRV **1.77**（`Cargo.toml` 的 `rust-version`）；建议用 stable |
+| Rust | MSRV **1.92**（`Cargo.toml` 的 `rust-version`，由锁定的 `tauri` 2.13.x 要求）；建议用 stable |
 | Node.js | 包声明的最低要求 **>= 18**（`engines`）；CI 与示例在 **Node 22** 上测试（npm 发布任务用 Node 24） |
 | Linux 系统库 | `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev`（无头探针另需 `xvfb xauth dbus-x11`） |
 | Xcode command line tools | 仅 macOS |
@@ -454,4 +456,4 @@ node examples/hand-demo/scripts/run-probe.mjs   # 同一次验收，一行命令
 
 ## 许可证
 
-MIT © 2026 dsjerry。依赖 [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe)（Apache-2.0）；npm 包中打包的 WASM 运行时按 Apache-2.0 再分发 —— 见 [guest-js/THIRD_PARTY_NOTICES.md](./guest-js/THIRD_PARTY_NOTICES.md)。`.task` 模型文件由 Google 按其自身条款分发，不随本插件打包。
+MIT © 2026 dsjerry。依赖 [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe)（Apache-2.0）；npm 包中打包的 WASM 运行时按 Apache-2.0 再分发 —— 见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。`.task` 模型文件由 Google 按其自身条款分发，不随本插件打包。

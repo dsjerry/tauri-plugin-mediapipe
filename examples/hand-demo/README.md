@@ -11,7 +11,7 @@ Rust 侧注册插件 + 权限，JS 侧 `init()` → `ensureModel()` → `createT
 
 | 需求 | 说明 |
 |---|---|
-| Rust | MSRV **1.77**（stable 即可） |
+| Rust | MSRV **1.92**（由锁定的 `tauri` 2.13.x 要求；stable 即可） |
 | Node.js | 包声明 `>= 18`；CI 在 **Node 22** 上跑 |
 | Linux 系统库 | `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev`（无头探针另需 `xvfb xauth dbus-x11`） |
 | macOS | Xcode command line tools |
@@ -103,8 +103,9 @@ node examples/hand-demo/scripts/run-probe.mjs --models
 | `2` | 跑不起来 / 超时 / 没有 `PROBE_RESULT` 行 |
 | `3` | 模型或引擎不可用：没走到推理（缺失、损坏、下载失败或引擎启动失败） |
 
-Linux 无头环境会自动套 `xvfb-run` + `dbus-run-session`。完整选项与各平台说明见
-[`docs/e2e-probe.md`](../../docs/e2e-probe.md)。
+Linux 无头环境会自动套 `xvfb-run` + `dbus-run-session`。CI 中 Linux 探针是**实验性、非阻断** job
+（无头 WebKitGTK 无 WebGL 上下文，目前探针会失败）；**Windows 才是必须的 E2E 门禁**。
+完整选项与各平台说明见 [`docs/e2e-probe.md`](../../docs/e2e-probe.md)。
 
 > `package.json` 里**没有** `npm run probe` 脚本：旧脚本 `MP_PROBE=1 vite` 既不能跨平台，
 > 也只启动 Vite 而没有启动 Tauri 窗口。请用上面的 `MP_PROBE=1 npm run tauri dev` 或 `run-probe.mjs`。
@@ -134,7 +135,7 @@ APK/安装包里随应用分发模型也是同理：首次启动时把文件复�
 1. **依赖来源**：`package.json` 里的
    `"tauri-plugin-mediapipe": "file:../../guest-js"` 改成从 npm 安装（`npm install tauri-plugin-mediapipe@next`），
    `src-tauri/Cargo.toml` 里的 `tauri-plugin-mediapipe = { path = "../../.." }` 改成版本依赖
-   （`cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1`）。
+   （`cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2`）。
 2. **仓库脚本与探针**：删掉 `src/probe.ts`、`scripts/run-probe.mjs`、`package.json` 的 `prepare`
    脚本（它固定写死了 `npm --prefix ../../guest-js ci && npm --prefix ../../guest-js run build`）；
    在 `src/main.ts` 里删掉 `window.__MP_PROBE` 分支及其类型声明；在 `vite.config.ts` 里删掉

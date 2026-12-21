@@ -1,7 +1,7 @@
 {
   "name": "tauri-plugin-mediapipe",
-  "version": "1.0.0-rc.1",
-  "description": "MediaPipe hand landmarks & gesture recognition for Tauri v2 — WASM wiring, model distribution and task lifecycle, done for you.",
+  "version": "1.0.0-rc.2",
+  "description": "MediaPipe vision tasks for Tauri v2 — hand landmarks, gesture recognition, pose landmarks and face detection/landmarks, with WASM wiring, model distribution, offline import and task lifecycle done for you.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -46,7 +46,12 @@
     "mediapipe",
     "hand-landmark",
     "gesture-recognition",
+    "pose-estimation",
+    "face-detection",
+    "face-landmark",
     "computer-vision",
+    "offline",
+    "wasm",
     "webassembly"
   ],
   "license": "MIT",
@@ -56,7 +61,8 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dsjerry/tauri-plugin-mediapipe.git"
+    "url": "git+https://github.com/dsjerry/tauri-plugin-mediapipe.git",
+    "directory": "guest-js"
   },
   "engines": {
     "node": ">=18"
