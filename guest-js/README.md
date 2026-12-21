@@ -4,12 +4,12 @@
 
 [English](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) | [简体中文](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 
-> **Status: release candidate `1.0.0-rc.1`, published under the npm `next` dist-tag.** `latest` is still `0.1.0-alpha.3`, which lacks the model-management API (`listModels`, `removeModel`, `downloadModel`, self-healing `ensureModel`) — install `@next` for the API documented here. Verified on macOS (GPU delegate: ~11 ms per 640×480 frame, ~55 fps stream) and Windows CI (WebView2, CPU delegate); Linux is not verified yet. Docs: [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#readme) · [API stability](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md) · [CHANGELOG](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/CHANGELOG.md).
+> **Status: release candidate `1.0.0-rc.2`, published under the npm `next` dist-tag.** `latest` is still `0.1.0-alpha.3`, which lacks the model-management API (`listModels`, `removeModel`, `downloadModel`, self-healing `ensureModel`) — install `@next` for the API documented here. Verified on macOS (GPU delegate: ~11 ms per 640×480 frame, ~55 fps stream) and Windows CI (WebView2, CPU delegate); Linux is not verified yet (its E2E probe is an experimental, non-blocking CI job because headless WebKitGTK has no WebGL context). Docs: [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#readme) · [API stability](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md) · [Migration 0.1.0-alpha.3 → 1.0](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/migration-0.1.0-alpha.3-to-1.0.md) · [CHANGELOG](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/CHANGELOG.md).
 
 This npm package is the **JavaScript half** of the plugin. Tauri v2 plugins ship as a pair, so you also need the same-version Rust crate:
 
 ```bash
-cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1
+cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2
 npm install tauri-plugin-mediapipe@next
 ```
 
@@ -239,7 +239,7 @@ for await (const { result, frameIndex, timestampMs, processingMs } of streamFram
 
 ## Models & offline
 
-Model files are not bundled (0.2–8 MB each). `ensureModel()` resolves them in order: **local copy** in the app data dir → **this repo's GitHub Releases** (only with `allow-download`) → **official MediaPipe bucket**. Downloaded bytes are SHA256-verified before being written; a mismatching source is skipped, and if every source fails the call rejects with `MP_MODEL_DOWNLOAD_FAILED`. A locally cached file that fails verification yields `MP_MODEL_CORRUPT` (`ensureModel` removes it and re-downloads when allowed). Full model table with SHA256 and URLs: [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#models--offline).
+Model files are not bundled (0.2–8 MB each). `ensureModel()` resolves them in order: **local copy** in the app data dir → **this repo's GitHub Releases** (only with `allow-download`) → **official MediaPipe bucket**. Downloaded bytes are SHA256-verified before being written; a mismatching source is skipped, and if every source fails the call rejects with `MP_MODEL_DOWNLOAD_FAILED`. A locally cached file that fails verification yields `MP_MODEL_CORRUPT` (`ensureModel` removes it and re-downloads when allowed). On the Rust side downloads honour `HTTPS_PROXY` / `HTTP_PROXY` and the system root certificate store (corporate proxies / self-signed CAs), and the overall download deadline is generous with a 180 s minimum per source (so an 8 MB model gets at least 180 s); `NO_PROXY` is not parsed by the underlying ureq 2 client. Full model table with SHA256 and URLs: [repository README](https://github.com/dsjerry/tauri-plugin-mediapipe#models--offline).
 
 ```ts
 import { init, importModel, ensureModel, createTask, listModels, removeModel } from "tauri-plugin-mediapipe";
@@ -286,7 +286,7 @@ Full frozen list: [docs/api-stability.md §3](https://github.com/dsjerry/tauri-p
 |---|---|---|
 | macOS | WKWebView | Verified — Apple Silicon, GPU delegate: ~11 ms median per 640×480 frame, ~55 fps stream |
 | Windows | WebView2 | Verified in CI (`windows-latest`, CPU delegate, shared runner: ~74 ms per frame, ~14 fps) |
-| Linux | WebKitGTK | Not yet verified; headless CI WebKitGTK has no WebGL context. Both SIMD and no-SIMD WASM builds ship, so older WebViews still start (GPU may fall back to CPU) |
+| Linux | WebKitGTK | Experimental / not yet verified; the Linux E2E probe is a non-blocking experimental CI job because headless CI WebKitGTK has no WebGL context (Windows remains the required E2E gate). Both SIMD and no-SIMD WASM builds ship, so older WebViews still start (GPU may fall back to CPU) |
 
 ## Notes
 
@@ -295,7 +295,7 @@ Full frozen list: [docs/api-stability.md §3](https://github.com/dsjerry/tauri-p
 - **WASM runtime.** `init()` probes WebAssembly SIMD and picks `vision_wasm_internal.*` or `vision_wasm_nosimd_internal.*`; both ship in the package. Use `{ wasmBasePath }` to serve them yourself.
 - **Pose masks.** Not exposed in this release (`outputSegmentationMasks` is fixed to `false`); all five models are the official default builds (float16; pose is the lite variant).
 
-Full documentation, architecture (ADR-0001: WASM in WebView), camera recipes and benchmarks: **[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [Chinese README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md) · [本包中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
+Full documentation, architecture (ADR-0001: WASM in WebView), camera recipes and benchmarks: **[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [Chinese README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md) · [本包中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md) · [Migration guide](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/migration-0.1.0-alpha.3-to-1.0.md)
 
 ## License
 

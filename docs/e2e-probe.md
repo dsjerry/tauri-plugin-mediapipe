@@ -28,6 +28,7 @@ the order a real app would use it and asserts on the results:
 | `stream` | `startStream()` over a `<video>` fed by `canvas.captureStream()` (no camera needed) | the stream delivers frames with a hand in them, **both halves** of the soak are inside the profile's fps budget (`min(fpsFirstHalf, fpsSecondHalf)`), `stopStream()` returns `true` and **no frame arrives after the stop**, `processFrame()` while streaming is rejected with `MP_STREAM_RUNNING`, a second stream is rejected with `MP_STREAM_RUNNING` |
 | `stream_controls` | restarts a stream on the same live hand task using the `stream` phase's canvas as source, then `streamStats()`, `pauseStream()` / `resumeStream()`, `setStreamSource()` (second 640×480 canvas with the hand image), `stopStream()`, `streamFrames(task, src, { maxFps: 30 })` until 2 frames and `break`, plus a start/stop cleanup pass | stats are non-null with `frames > 0`, `paused === false`, `avgProcessingMs >= 0`; **no frame arrives while paused** and stats report `paused === true`; frames grow after resume and stats report `paused === false`; `setStreamSource` returns `true` and frames keep arriving; `streamFrames` yields ≥ 2 valid frames (`hands` array, finite `timestampMs`, increasing `frameIndex`, `processingMs >= 0`) and `break` stops/unregisters the stream (`stopStream() === false` afterwards) |
 | `live_update` | `updateTask(task, { minHandDetectionConfidence: 0.3 })` on the live hand task, then `processFrame()` on the hand image, then two invalid updates (`numHands: 99`, `delegate: "CPU"` cast) | the valid update succeeds and at least one hand is still detected; both invalid updates reject with `MP_INVALID_ARGUMENT`; `task.numHands` is unchanged |
+| `stream_controls` (live update) | `updateTask(task, { minHandDetectionConfidence: 0.3 })` while the stream is running | the update resolves without error, frames keep flowing afterwards, and `streamStats().lastError` stays `null` (stream ticks are serialized with task updates) |
 | `gesture` | `ensureModel("gesture_recognizer")`, a second task next to the first one | a gesture is recognised (non-empty `categoryName`, score in (0, 1]), the hand task still answers while the gesture task is alive, the gesture task still answers afterwards |
 | `extra_models` | `ensureModel()` for `pose_landmarker`, `face_detector` and `face_landmarker`; `listModels()`; `importModel("face_detector", <cached face_detector path>)`; `listModels()` again | all 5 manifest models are `cached` before and after the import; `importModel` returns `name === "face_detector"`, `size === 229746` and a non-empty `path` |
 | `extra_tasks` | `createTask()` + one `processFrame()` + `closeTask()` each for `pose_landmarker` (`numPoses: 1`), `face_detector` (`minFaceDetectionConfidence: 0.5`) and `face_landmarker` (`numFaces: 1`); a `face_detector` task built from `modelBytes` read via `read_model`; an empty `modelBytes: new Uint8Array(0)` | each task uses the requested delegate (or a valid `GPU`/`CPU` value when no delegate is forced); results are structurally valid (`poses` array with 33 landmarks per pose, `detections` array, `faces` array with 478 landmarks per face); the `modelBytes` task is created, detects with a `detections` array and closes; the empty `modelBytes` call rejects with `MP_INVALID_ARGUMENT` |
@@ -112,7 +113,7 @@ the GPU delegate:
 cd examples/hand-demo && node scripts/run-probe.mjs
 ```
 
-**Linux** — the WebView needs an X server and the Tauri system libraries:
+**Linux (experimental)** — the WebView needs an X server and the Tauri system libraries. In CI the Linux probe is an **experimental, non-blocking job** (headless WebKitGTK has no WebGL context; see §5–6); Windows is the required E2E gate:
 
 ```bash
 sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
@@ -142,7 +143,9 @@ PowerShell and `cmd` work the same way; the runner only needs `node`, `npm`,
 ## 3. What CI does
 
 Workflow: [`.github/workflows/e2e.yml`](../.github/workflows/e2e.yml) → job
-**`Probe (ubuntu-latest)`** and **`Probe (windows-latest)`**.
+**`Probe (windows-latest)`** (required gate) and **`Probe (ubuntu-latest)`**
+(experimental, `continue-on-error`, non-blocking: headless WebKitGTK has no
+WebGL context).
 
 Each job:
 
@@ -199,8 +202,11 @@ The GPU delegate needs a working WebGL2 stack:
 
 If the Linux WebView never reaches the probe, the runner exits with code `2`
 (*harness error*) after the timeout, prints the tail of the captured log and
-the job **fails**. There is no "skip" path that would let a broken Linux
-environment pass silently: an unusable platform is a red job, not a green one.
+the job **fails** — but because the Linux job is marked `continue-on-error` in
+CI, that failure is visible (with uploaded logs) without blocking the workflow;
+Windows remains the required gate. There is no "skip" path that would let a
+broken platform pass silently: an unusable platform is a red job, not a green
+one.
 
 ---
 
@@ -336,7 +342,7 @@ The runner's summary and `probe-run.log.summary.json` distinguish the cases:
 | --- | --- | --- |
 | macOS (Apple Silicon, WKWebView) | manual, local | **PASS** — GPU delegate, 21 landmarks, 11 ms median frame, ~60 fps |
 | Windows (`windows-latest`, WebView2) | `Probe (windows-latest)` | **PASS** — CPU delegate, 21 landmarks, `Open_Palm` 0.65, every lifecycle error code correct, ~74 ms median frame, ~14 fps on the shared runner |
-| Linux (`ubuntu-latest`, WebKitGTK under Xvfb) | `Probe (ubuntu-latest)` | **FAIL** — the model downloads and the task is created, but the first frame dies with `TypeError: undefined is not an object (evaluating 'GLctx.activeTexture')`: headless WebKitGTK has no WebGL context, and MediaPipe touches it even on the CPU delegate |
+| Linux (`ubuntu-latest`, WebKitGTK under Xvfb) | `Probe (ubuntu-latest)` — **experimental / non-blocking** | **FAIL** — the model downloads and the task is created, but the first frame dies with `TypeError: undefined is not an object (evaluating 'GLctx.activeTexture')`: headless WebKitGTK has no WebGL context, and MediaPipe touches it even on the CPU delegate. Known environment limitation; the CI job is `continue-on-error` so its logs stay visible without blocking merges |
 
 The Linux failure is a *WebGL availability* problem, not a plugin bug: the
 WebKitGTK build in a headless container has no GL context, and MediaPipe's

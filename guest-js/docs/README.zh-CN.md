@@ -4,12 +4,12 @@
 
 [English](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) | [简体中文](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/docs/README.zh-CN.md)
 
-> **状态：发布候选版 `1.0.0-rc.1`，发布在 npm 的 `next` dist-tag 下。** `latest` 仍是 `0.1.0-alpha.3`，缺少模型管理 API（`listModels`、`removeModel`、`downloadModel` 与 `ensureModel` 自愈）—— 请安装 `@next` 使用本文档描述的 API。已在 macOS（GPU delegate：640×480 单帧约 11 ms、视频流约 55 fps）与 Windows CI（WebView2，CPU delegate）验证；Linux 尚未验证。文档：[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md) · [API 稳定性](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md) · [CHANGELOG](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/CHANGELOG.md)。
+> **状态：发布候选版 `1.0.0-rc.2`，发布在 npm 的 `next` dist-tag 下。** `latest` 仍是 `0.1.0-alpha.3`，缺少模型管理 API（`listModels`、`removeModel`、`downloadModel` 与 `ensureModel` 自愈）—— 请安装 `@next` 使用本文档描述的 API。已在 macOS（GPU delegate：640×480 单帧约 11 ms、视频流约 55 fps）与 Windows CI（WebView2，CPU delegate）验证；Linux 尚未验证（其 E2E 探针在 CI 中是实验性、非阻断 job，因为无头 WebKitGTK 无 WebGL 上下文）。文档：[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md) · [API 稳定性](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/api-stability.md) · [迁移指南 0.1.0-alpha.3 → 1.0](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/migration-0.1.0-alpha.3-to-1.0.md) · [CHANGELOG](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/CHANGELOG.md)。
 
 这个 npm 包是插件的 **JS 半边**。Tauri v2 插件成对发布，所以还需要同版本的 Rust crate：
 
 ```bash
-cargo add tauri-plugin-mediapipe --version 1.0.0-rc.1
+cargo add tauri-plugin-mediapipe --version 1.0.0-rc.2
 npm install tauri-plugin-mediapipe@next
 ```
 
@@ -239,7 +239,7 @@ for await (const { result, frameIndex, timestampMs, processingMs } of streamFram
 
 ## 模型与离线
 
-模型文件不打进包里（每个 0.2–8 MB）。`ensureModel()` 的解析顺序：应用数据目录里的**本地副本** → **本仓库 GitHub Releases**（仅在授予 `allow-download` 时）→ **MediaPipe 官方模型桶**。下载字节在落盘前做 SHA256 校验；某个源不匹配就跳过，所有源都失败时以 `MP_MODEL_DOWNLOAD_FAILED` 拒绝。本地已缓存文件校验失败才是 `MP_MODEL_CORRUPT`（允许下载时 `ensureModel` 会删掉并重新下载）。完整模型表（含 SHA256 与 URL）见[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md#模型与离线)。
+模型文件不打进包里（每个 0.2–8 MB）。`ensureModel()` 的解析顺序：应用数据目录里的**本地副本** → **本仓库 GitHub Releases**（仅在授予 `allow-download` 时）→ **MediaPipe 官方模型桶**。下载字节在落盘前做 SHA256 校验；某个源不匹配就跳过，所有源都失败时以 `MP_MODEL_DOWNLOAD_FAILED` 拒绝。本地已缓存文件校验失败才是 `MP_MODEL_CORRUPT`（允许下载时 `ensureModel` 会删掉并重新下载）。Rust 侧下载支持 `HTTPS_PROXY` / `HTTP_PROXY` 与系统根证书（企业代理 / 自签名 CA 场景），下载总超时按文件大小缩放且每个源至少 180 s（8 MB 模型至少 180 s）；底层 ureq 2 不解析 `NO_PROXY`。完整模型表（含 SHA256 与 URL）见[仓库中文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.zh-CN.md#模型与离线)。
 
 ```ts
 import { init, importModel, ensureModel, createTask, listModels, removeModel } from "tauri-plugin-mediapipe";
@@ -286,7 +286,7 @@ await removeModel("gesture_recognizer");         // 只动磁盘
 |---|---|---|
 | macOS | WKWebView | 已验证 —— Apple Silicon，GPU delegate：640×480 单帧中位约 11 ms、视频流约 55 fps |
 | Windows | WebView2 | CI 已验证（`windows-latest`，CPU delegate，共享 runner 约 74 ms/帧、约 14 fps） |
-| Linux | WebKitGTK | 尚未验证；无头 CI WebKitGTK 没有 WebGL 上下文。同时内置 SIMD 与 no-SIMD 两套 WASM，老 WebView 也能启动（GPU 可能回退 CPU） |
+| Linux | WebKitGTK | 实验性 / 尚未验证；Linux E2E 探针为非阻断实验 job，因为无头 CI WebKitGTK 没有 WebGL 上下文（Windows 仍是必须的 E2E 门禁）。同时内置 SIMD 与 no-SIMD 两套 WASM，老 WebView 也能启动（GPU 可能回退 CPU） |
 
 ## 说明
 
@@ -295,7 +295,7 @@ await removeModel("gesture_recognizer");         // 只动磁盘
 - **WASM 运行时。** `init()` 探测 WebAssembly SIMD，选用 `vision_wasm_internal.*` 或 `vision_wasm_nosimd_internal.*`；两套都在包里。想自己托管时传 `{ wasmBasePath }`。
 - **姿态 mask。** 本次不暴露（`outputSegmentationMasks` 固定为 `false`）；五个模型均使用官方默认版本（float16；pose 为 lite 版）。
 
-完整文档、架构决策（ADR-0001：WASM in WebView）、摄像头方案与基准数据：**[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [English README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.md) · [本包英文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md)
+完整文档、架构决策（ADR-0001：WASM in WebView）、摄像头方案与基准数据：**[github.com/dsjerry/tauri-plugin-mediapipe](https://github.com/dsjerry/tauri-plugin-mediapipe)** · [English README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/README.md) · [本包英文 README](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/guest-js/README.md) · [迁移指南](https://github.com/dsjerry/tauri-plugin-mediapipe/blob/main/docs/migration-0.1.0-alpha.3-to-1.0.md)
 
 ## 许可
 

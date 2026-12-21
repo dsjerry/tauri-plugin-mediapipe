@@ -69,14 +69,14 @@ B 路径的数据与可运行探针保留在 `spike/sidecar-probe/`，作为以�
 - B 路径：`spike/sidecar-probe/build.sh` + `bench.py`；matplotlib 空壳修复的根因分析见 `isolate.sh` 与 `probes/`。
 - C 路径：官方安装文档（需 Bazel 源码构建），无桌面预编译产物。
 
-## 9. 现状更新（2026-12，1.0.0-rc.1）
+## 9. 现状更新（2026-12，1.0.0-rc.2）
 
 > 以上第 1–8 节保留 M0 决策时的原文与结论，本节记录落地后的实现现状与差异。
 
 - **WASM 构建（nosimd）**：第 2 节的“nosimd 版另 9.6MB，可按需取舍”是 M0 的设想。现状：`guest-js/scripts/copy-wasm.mjs` 会把 `vision_wasm_internal.{js,wasm}` 与 `vision_wasm_nosimd_internal.{js,wasm}` **两套都打进 npm 包**；`init()` 探测 WebAssembly SIMD 并选择匹配的一套，不支持 SIMD 的 WebView 仍可启动（GPU 可能回退 CPU）。可用 `init({ wasmBasePath })` 改用自托管的运行时。
 - **WASM 资源位置**：第 5 节说需要手动把 4 个 wasm 文件放进 `frontendDist`。现状：运行时随 npm 包发布在 `dist/wasm/`，包内通过 `new URL("./wasm/…", import.meta.url)` 相对自身模块定位（Vite 开发期需 `optimizeDeps.exclude: ["tauri-plugin-mediapipe"]`）。
 - **模型分发与错误语义**：模型仍由 Rust 侧下载到 `<app_data_dir>/mediapipe/models` 并用固定 SHA256 校验。下载内容校验失败会跳过该源并尝试下一个源（本仓库 GitHub Releases → 官方桶），全部失败返回 `MP_MODEL_DOWNLOAD_FAILED`；**本地已缓存**文件校验失败才是 `MP_MODEL_CORRUPT`（下载允许时 `ensureModel` 会自愈重下）。模型大小统一为精确字节：`hand_landmarker.task` 7,819,105 B（≈7.5 MiB）、`gesture_recognizer.task` 8,373,440 B（≈8.0 MiB）。
-- **模型管理 API**：1.0.0-rc.1 提供 `listModels()` / `removeModel()` / `downloadModel()`（`0.1.0-alpha.3` 没有）；模型清单/错误码/权限冻结清单见 [docs/api-stability.md](./api-stability.md)。
+- **模型管理 API**：1.0.0-rc.2 提供 `listModels()` / `removeModel()` / `downloadModel()` / `importModel()`（`0.1.0-alpha.3` 没有）；模型清单/错误码/权限冻结清单见 [docs/api-stability.md](./api-stability.md)。
 - **预热**：第 5 节要求的预热已落地为 `createTask(..., { warmup: true })`（默认 `true`），创建任务后用合成帧跑一次并把耗时放到 `task.warmupMs`；`warmup: false` 可跳过。
 - **性能数字口径**：本 ADR 表格中的 9ms / ≈111fps 是 M0 `spike/wasm-probe` 的 **VIDEO 模式、640×480 合成帧、GPU/WebGL、Apple M6** 实测；后续验收探针（`examples/hand-demo`，default profile）在 macOS Apple Silicon、GPU delegate 下测得中位约 11 ms / 约 55 fps，`windows-latest` CI 上（WebView2，CPU delegate，共享 runner）约 74 ms/帧、约 14 fps。这些数字都是示例实测而非基准承诺，条件与样本数见 [docs/e2e-probe.md](./e2e-probe.md) 与各探针代码。
-- **平台验证现状**：Windows 已由 CI 验收探针验证（CPU delegate）；Linux 仍未验证 —— 无头 CI runner 的 WebKitGTK 没有 WebGL 上下文，MediaPipe 在 CPU delegate 下仍会触碰 WebGL。
+- **平台验证现状**：Windows 已由 CI 验收探针验证（CPU delegate，必须门禁）；Linux 仍未验证 —— 无头 CI runner 的 WebKitGTK 没有 WebGL 上下文，MediaPipe 在 CPU delegate 下仍会触碰 WebGL，因此 Linux E2E 在 CI 中改为实验性、非阻断 job。
