@@ -356,7 +356,10 @@ const RETRY_BACKOFF: Duration = Duration::from_millis(300);
 /// source outright. The body itself is still capped at the manifest size.
 const MAX_SIZE_SLACK: u64 = 64 * 1024;
 /// Minimum wall-clock budget for one source, independent of manifest size.
-const DOWNLOAD_FLOOR_SECS: u64 = 60;
+/// Generous enough for slow mobile networks: an 8 MB model gets 180 s.
+const DOWNLOAD_FLOOR_SECS: u64 = 180;
+/// Sustained throughput assumed when scaling the budget for large files.
+const DOWNLOAD_BYTES_PER_SEC: u64 = 128 * 1024;
 
 struct FetchFailure {
     message: String,
@@ -380,10 +383,50 @@ impl FetchFailure {
 }
 
 /// Overall deadline for one source, scaled from the expected file size with a
-/// 60 s floor, so a trickling server cannot hold a worker forever.
+/// 180 s floor (at least 128 KiB/s), so a trickling server cannot hold a worker
+/// forever while a slow mobile link still has room to finish.
 fn download_timeout(size: u64) -> Duration {
-    const BYTES_PER_SEC: u64 = 256 * 1024;
-    Duration::from_secs(DOWNLOAD_FLOOR_SECS.max(size / BYTES_PER_SEC + 1))
+    Duration::from_secs(DOWNLOAD_FLOOR_SECS.max(size / DOWNLOAD_BYTES_PER_SEC + 1))
+}
+
+/// True when a transport error should be reported as a download timeout.
+///
+/// ureq passes through the platform error text: Unix says "timed out" while
+/// Windows may surface a bare `os error 10060` (WSAETIMEDOUT) without the word
+/// "timeout". We therefore also treat the deadline being reached as a timeout
+/// and inspect the underlying `io::ErrorKind`.
+fn is_timeout_error(err: &ureq::Error, elapsed: Duration, remaining: Duration) -> bool {
+    if elapsed >= remaining {
+        return true;
+    }
+    let ureq::Error::Transport(transport) = err else {
+        return false;
+    };
+    let mut source = std::error::Error::source(transport);
+    while let Some(e) = source {
+        if let Some(io) = e.downcast_ref::<std::io::Error>() {
+            if matches!(io.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+                return true;
+            }
+            // WSAETIMEDOUT (10060) / WSAEWOULDBLOCK (10035) on Windows.
+            if matches!(io.raw_os_error(), Some(10060) | Some(10035)) {
+                return true;
+            }
+        }
+        source = e.source();
+    }
+    let text = transport.to_string().to_ascii_lowercase();
+    text.contains("timed out")
+        || text.contains("timeout")
+        || text.contains("too slow")
+        || text.contains("os error 10060")
+        || text.contains("os error 10035")
+}
+
+/// Uniform, platform-independent timeout failure (transient, still bounded by
+/// the shared deadline in the retry loop).
+fn timeout_failure(url: &str) -> FetchFailure {
+    FetchFailure::transient(format!("{url}: download timed out"))
 }
 
 /// Downloads with progress callbacks `(received, total)`. Tries each source in
@@ -459,10 +502,9 @@ fn fetch(
 ) -> Result<Vec<u8>, FetchFailure> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return Err(FetchFailure::permanent(format!(
-            "{url}: download timed out"
-        )));
+        return Err(timeout_failure(url));
     }
+    let started = Instant::now();
     let resp = match agent.get(url).timeout(remaining).call() {
         Ok(r) => r,
         Err(ureq::Error::Status(code, _)) => {
@@ -473,7 +515,13 @@ fn fetch(
             };
             return Err(err);
         }
-        Err(e) => return Err(FetchFailure::transient(format!("{url}: {e}"))),
+        Err(e) => {
+            let elapsed = started.elapsed();
+            if Instant::now() >= deadline || is_timeout_error(&e, elapsed, remaining) {
+                return Err(timeout_failure(url));
+            }
+            return Err(FetchFailure::transient(format!("{url}: {e}")));
+        }
     };
     let total = resp
         .header("Content-Length")
@@ -496,9 +544,16 @@ fn fetch(
                 "{url}: download timed out after {received} bytes"
             )));
         }
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| FetchFailure::transient(format!("{url}: read {e}")))?;
+        let n = reader.read(&mut buf).map_err(|e| {
+            if e.kind() == ErrorKind::TimedOut
+                || Instant::now() >= deadline
+                || matches!(e.raw_os_error(), Some(10060) | Some(10035))
+            {
+                timeout_failure(url)
+            } else {
+                FetchFailure::transient(format!("{url}: read {e}"))
+            }
+        })?;
         if n == 0 {
             break;
         }
@@ -1185,8 +1240,13 @@ mod tests {
 
     #[test]
     fn fetch_enforces_overall_deadline() {
+        // Deterministic local scenario: the server accepts the connection but
+        // stalls for 1.5 s, while the caller only grants a 100 ms deadline.
+        // The error must be the uniform timeout message regardless of the OS
+        // specific transport wording (Windows reports `os error 10060`), and
+        // must return well before the server responds.
         let server = TestServer::start(|_, _| {
-            std::thread::sleep(Duration::from_millis(800));
+            std::thread::sleep(Duration::from_millis(1500));
             http_ok(b"hello")
         });
         let agent = ureq::AgentBuilder::new()
@@ -1203,16 +1263,51 @@ mod tests {
             &mut |_, _| {},
         )
         .unwrap_err();
+        let elapsed = started.elapsed();
         assert!(
             err.message.contains("timed out"),
             "unexpected error: {}",
             err.message
         );
+        assert!(err.retryable, "timeouts must stay retryable");
         assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "took {:?}",
-            started.elapsed()
+            elapsed < Duration::from_secs(1),
+            "deadline not enforced, took {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn download_timeout_scales_with_size_and_respects_floor() {
+        let floor = Duration::from_secs(DOWNLOAD_FLOOR_SECS);
+        assert_eq!(DOWNLOAD_FLOOR_SECS, 180);
+        assert_eq!(download_timeout(0), floor);
+        assert_eq!(download_timeout(229_746), floor);
+        // An 8 MB model fits inside the floor.
+        assert_eq!(download_timeout(8_373_440), floor);
+        // Large files scale at >= 128 KiB/s above the floor.
+        let big = download_timeout(30 * 1024 * 1024);
+        assert_eq!(
+            big,
+            Duration::from_secs(30 * 1024 * 1024 / (128 * 1024) + 1)
+        );
+        assert!(big >= Duration::from_secs(240));
+        // Monotonic non-decreasing with size.
+        let sizes = [
+            0u64,
+            1,
+            229_746,
+            3_758_596,
+            8_373_440,
+            30_000_000,
+            100_000_000,
+        ];
+        let mut prev = Duration::ZERO;
+        for size in sizes {
+            let t = download_timeout(size);
+            assert!(t >= prev, "size {size}: {t:?} < {prev:?}");
+            assert!(t >= floor);
+            prev = t;
+        }
     }
 
     #[test]
