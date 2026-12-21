@@ -48,6 +48,40 @@ test("createSerialQueue keeps going after a rejected operation", async () => {
   assert.equal(await next, "ok");
 });
 
+test("createSerialQueue exposes pending/busy across queued, running and settled operations", async () => {
+  const queue = createSerialQueue();
+  assert.equal(queue.busy, false);
+  assert.equal(queue.pending, 0);
+
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const first = queue.run(async () => {
+    await gate;
+    return 1;
+  });
+  assert.equal(queue.busy, true, "busy as soon as an operation is enqueued");
+  assert.equal(queue.pending, 1);
+  const second = queue.run(() => {
+    throw new Error("boom");
+  });
+  assert.equal(queue.busy, true);
+  assert.equal(queue.pending, 2, "queued operations count as busy too");
+
+  release();
+  assert.equal(await first, 1);
+  await assert.rejects(second, /boom/);
+  assert.equal(queue.busy, false, "settling (including rejection) clears busy");
+  assert.equal(queue.pending, 0);
+
+  const third = queue.run(() => 3);
+  assert.equal(queue.busy, true);
+  assert.equal(queue.pending, 1);
+  assert.equal(await third, 3);
+  assert.equal(queue.busy, false);
+});
+
 test("rememberClosedId keeps the newest ids bounded", () => {
   const closed = new Set();
   rememberClosedId(closed, "a", 3);

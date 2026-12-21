@@ -355,6 +355,24 @@ export async function runProbe() {
       framesAfterResume > 0 &&
       statsResumed !== null &&
       statsResumed.paused === false;
+    // Live option update while the stream is running: setOptions holds the
+    // task queue, so ticks must skip instead of interleaving with WASM
+    // reconfiguration, and frames must keep flowing once the update resolves.
+    let streamUpdateCode = "none";
+    const framesBeforeUpdate = scFrames;
+    try {
+      await updateTask(task, { minHandDetectionConfidence: 0.3 });
+    } catch (e) {
+      streamUpdateCode = toMediaPipeError(e).code;
+    }
+    await sleep(400);
+    const framesAfterUpdate = scFrames - framesBeforeUpdate;
+    const statsAfterUpdate = scSnapshot();
+    const streamUpdateOk =
+      streamUpdateCode === "none" &&
+      framesAfterUpdate > 0 &&
+      statsAfterUpdate !== null &&
+      statsAfterUpdate.lastError === null;
     // Second frame source: a static 640×480 canvas with the hand image drawn on it.
     const src2 = document.createElement("canvas");
     src2.width = 640;
@@ -434,6 +452,10 @@ export async function runProbe() {
       framesAfterResume,
       statsResumed: statsResumed ? { paused: statsResumed.paused, frames: statsResumed.frames } : null,
       resumeOk,
+      streamUpdateCode,
+      framesAfterUpdate,
+      statsAfterUpdate,
+      streamUpdateOk,
       sourceSwitched,
       framesAfterSwitch,
       setSourceOk,
@@ -805,6 +827,7 @@ export async function runProbe() {
       S.stream_controls.initialStatsOk === true &&
       S.stream_controls.pauseOk === true &&
       S.stream_controls.resumeOk === true &&
+      S.stream_controls.streamUpdateOk === true &&
       S.stream_controls.setSourceOk === true &&
       S.stream_controls.stopReturned === true &&
       S.stream_controls.streamFramesOk === true &&

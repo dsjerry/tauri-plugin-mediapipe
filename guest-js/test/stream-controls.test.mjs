@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { ErrorCodes, MediaPipeError } from "../dist/errors.js";
+import { updateEntry } from "../dist/engine.js";
+import { createSerialQueue } from "../dist/lifecycle.js";
 import { MAX_ITERATOR_QUEUE, StreamManager } from "../dist/stream.js";
 
 function makeHarness(options = {}) {
@@ -382,5 +384,95 @@ test("streamFrames can pause/resume through the shared stream controls", async (
   assert.equal(h.manager.resume("t"), true);
   assert.equal((await waiting).value.frameIndex, 1);
   assert.equal(h.manager.setSource("t", { readyState: 2, currentTime: 2 }), true);
+  await it.return();
+});
+
+test("stream ticks skip frames while updateEntry awaits setOptions and resume with the updated config", async () => {
+  const h = makeHarness({ processingMs: 5 });
+  h.entry.queue = createSerialQueue();
+  let releaseSetOptions;
+  const setOptionsGate = new Promise((resolve) => {
+    releaseSetOptions = resolve;
+  });
+  const setOptionsCalls = [];
+  h.entry.task = {
+    setOptions(options) {
+      setOptionsCalls.push(options);
+      return setOptionsGate;
+    },
+  };
+
+  const results = [];
+  await h.manager.start("t", {}, (r) => results.push(r));
+  assert.equal(h.calls.detect, 1);
+  const framesBefore = h.manager.stats("t").frames;
+  const skippedBefore = h.manager.stats("t").skippedFrames;
+  const tsBefore = h.entry.lastTs;
+
+  const updating = updateEntry(h.entry, { minHandDetectionConfidence: 0.3 });
+  assert.equal(h.entry.queue.busy, true);
+  await Promise.resolve();
+  assert.deepEqual(setOptionsCalls, [{ minHandDetectionConfidence: 0.3 }]);
+
+  h.tickOnce();
+  assert.equal(h.calls.detect, 1, "tick must not call detectVideo while setOptions is pending");
+  const skipped = h.manager.stats("t");
+  assert.equal(skipped.frames, framesBefore);
+  assert.equal(skipped.skippedFrames, skippedBefore + 1);
+  assert.equal(skipped.lastError, null);
+  assert.equal(skipped.fps, 1);
+  assert.equal(h.entry.lastTs, tsBefore, "skipped ticks must not advance the timestamp");
+  assert.equal(h.entry.config.minHandDetectionConfidence, undefined);
+  assert.equal(h.manager.isRunning("t"), true, "the stream survives a busy tick");
+  assert.equal(h.rafs.size, 1, "the next animation tick stays scheduled");
+
+  releaseSetOptions();
+  await updating;
+  assert.equal(h.entry.queue.busy, false);
+  assert.equal(h.entry.config.minHandDetectionConfidence, 0.3);
+
+  h.tickOnce();
+  assert.equal(h.calls.detect, 2, "the next tick runs inference once the queue is idle");
+  const after = h.manager.stats("t");
+  assert.equal(after.frames, framesBefore + 1);
+  assert.equal(after.skippedFrames, skippedBefore + 1);
+  assert.equal(after.lastError, null);
+  assert.equal(results.length, 2);
+  assert.ok(h.entry.lastTs > tsBefore, "timestamps advance again after the skip");
+  h.manager.stop("t");
+});
+
+test("queued streamFrames ticks skip while an update is queued without ending the iteration", async () => {
+  const h = makeHarness({ processingMs: 5 });
+  h.entry.queue = createSerialQueue();
+  let releaseSetOptions;
+  const setOptionsGate = new Promise((resolve) => {
+    releaseSetOptions = resolve;
+  });
+  h.entry.task = {
+    setOptions() {
+      return setOptionsGate;
+    },
+  };
+
+  const it = h.manager.streamFrames("t", {});
+  const first = await it.next();
+  assert.equal(first.value.frameIndex, 0);
+  assert.equal(h.calls.detect, 1);
+
+  const updating = updateEntry(h.entry, { minHandDetectionConfidence: 0.3 });
+  await Promise.resolve();
+  h.tickOnce();
+  assert.equal(h.calls.detect, 1, "no inference during a queued update");
+  assert.equal(h.manager.stats("t").skippedFrames, 1);
+  assert.equal(h.manager.isRunning("t"), true);
+
+  releaseSetOptions();
+  await updating;
+  h.tickOnce();
+  const second = await it.next();
+  assert.equal(second.value.frameIndex, 1);
+  assert.equal(h.calls.detect, 2);
+  assert.equal(h.manager.stats("t").skippedFrames, 1);
   await it.return();
 });

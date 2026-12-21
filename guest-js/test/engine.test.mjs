@@ -12,6 +12,7 @@ import {
   getEntry,
   initInfo,
   isInitialized,
+  prepareStream,
   readModelBytes,
   removeModelNow,
   resetEngineState,
@@ -135,6 +136,81 @@ test("detectOnce runs synchronously when the task is already in IMAGE mode", asy
   const pending = detectOnce(entry, "frame");
   assert.equal(calls.detect.length, 1, "WASM should be called before any await");
   assert.deepEqual(await pending, { hands: [] });
+});
+
+test("detectOnce waits for an in-flight updateEntry before running on an IMAGE task", async () => {
+  const { entry, calls } = fakeEntry({ id: "detect-busy", mode: "IMAGE" });
+  let releaseSetOptions;
+  const setOptionsGate = new Promise((resolve) => {
+    releaseSetOptions = resolve;
+  });
+  entry.task.setOptions = (options) => {
+    calls.setOptions.push(options);
+    return setOptionsGate;
+  };
+
+  const updating = updateEntry(entry, { numHands: 2 });
+  assert.equal(entry.queue.busy, true, "updateEntry marks the queue busy while setOptions is pending");
+  const detecting = detectOnce(entry, "frame");
+  assert.equal(calls.detect.length, 0, "detectOnce must not bypass a queued/running update");
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls.detect.length, 0, "still waiting while setOptions is unresolved");
+
+  releaseSetOptions();
+  await updating;
+  assert.deepEqual(await detecting, { hands: [] });
+  assert.deepEqual(calls.setOptions, [{ numHands: 2 }]);
+  assert.deepEqual(calls.detect, ["frame"]);
+  assert.equal(entry.config.numHands, 2);
+  assert.equal(entry.mode, "IMAGE");
+  assert.equal(entry.queue.busy, false);
+});
+
+test("detectOnce queued behind a pending mode switch still switches back to IMAGE", async () => {
+  const { entry, calls } = fakeEntry({ id: "detect-mode-race", mode: "IMAGE" });
+  let releaseSetOptions;
+  const setOptionsGate = new Promise((resolve) => {
+    releaseSetOptions = resolve;
+  });
+  entry.task.setOptions = (options) => {
+    calls.setOptions.push(options);
+    if (options.runningMode === "VIDEO") return setOptionsGate;
+    return Promise.resolve();
+  };
+
+  const preparing = prepareStream(entry);
+  await Promise.resolve();
+  assert.equal(entry.queue.busy, true);
+  const detecting = detectOnce(entry, "frame");
+  assert.equal(entry.mode, "IMAGE", "mode flips only after setRunningMode resolves");
+  assert.equal(calls.detect.length, 0);
+
+  releaseSetOptions();
+  await preparing;
+  assert.equal(entry.mode, "VIDEO");
+  assert.deepEqual(await detecting, { hands: [] });
+  assert.deepEqual(calls.setOptions, [{ runningMode: "VIDEO" }, { runningMode: "IMAGE" }]);
+  assert.equal(entry.mode, "IMAGE");
+  assert.deepEqual(calls.detect, ["frame"]);
+});
+
+test("detectOnce re-checks closed after waiting for a queued update", async () => {
+  const { entry, calls } = fakeEntry({ id: "detect-wait-close", mode: "IMAGE" });
+  let releaseSetOptions;
+  const setOptionsGate = new Promise((resolve) => {
+    releaseSetOptions = resolve;
+  });
+  entry.task.setOptions = () => setOptionsGate;
+
+  const updating = updateEntry(entry, { numHands: 2 });
+  const detecting = detectOnce(entry, "frame");
+  entry.closed = true;
+  entry.mode = "CLOSED";
+  releaseSetOptions();
+  await assertCode(updating, "MP_TASK_CLOSED");
+  await assertCode(detecting, "MP_TASK_CLOSED");
+  assert.equal(calls.detect.length, 0);
 });
 
 test("detectOnce switches a VIDEO task to IMAGE mode through the serial queue", async () => {

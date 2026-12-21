@@ -562,6 +562,15 @@ export class StreamManager {
       return;
     }
     h.raf = this.deps.requestAnimationFrame(() => this.tick(taskId));
+    // Never call into MediaPipe while a task mutation (updateTask/setMode/
+    // close) is queued or running on the entry's serial queue: WASM graph
+    // reconfiguration must not interleave with detectForVideo. Skip the frame
+    // without advancing lastMediaTime/timestamp/fps; the next scheduled tick
+    // retries once the queue is idle.
+    if (h.entry.queue?.busy === true) {
+      h.skippedFrames++;
+      return;
+    }
     if (!hasNewFrame(h.source, h.lastMediaTime)) {
       h.skippedFrames++;
       return;
